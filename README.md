@@ -1,0 +1,406 @@
+# tmuxel
+
+A bridge between Emacs and tmux. tmux's `PREFIX w` tree lives in the
+minibuffer: pick a window and it opens in a terminal buffer of its own
+(ghostel when installed), named the way tmux names it: `*tmux 0:2 nvim*`.
+Pick it again and you are switched back to that buffer.
+
+Around that core, tmuxel carries the rest of the traffic between the two:
+send code from a buffer to a REPL in a pane, read a pane's output in an
+Emacs buffer where `next-error` works, share the kill ring with tmux's
+paste buffers, keep one tmux session per project, and watch every window
+in a live table.
+
+```
+tmux:
+──── 0  2 windows  (attached)  ● 1  12m ago ─────────────────────────────────
+├─ 1: node             ●   activity    1 pane  npm run dev     ~/src/plan  main     8d ago
+└─ 2: claude: "build"                  1 pane  claude          ~/src/plan  main    29m ago
+──── emacs  1 window  24d ago ───────────────────────────────────────────────
+└─ 1: emacs*               zoomed      2 panes zsh             ~                   24d ago
+```
+
+## Contents
+
+- [How buffers map onto windows](#how-buffers-map-onto-windows)
+- [Install](#install)
+- [The tree](#the-tree)
+- [Commands](#commands)
+- [Bridging Emacs and tmux](#bridging-emacs-and-tmux)
+  - [Windows in `consult-buffer`](#windows-in-consult-buffer)
+  - [Sending code to a pane](#sending-code-to-a-pane)
+  - [Pane output as a buffer](#pane-output-as-a-buffer)
+  - [tmux paste buffers and the kill ring](#tmux-paste-buffers-and-the-kill-ring)
+  - [One session per project](#one-session-per-project)
+  - [A live table of windows](#a-live-table-of-windows)
+  - [Completing tmux targets in shells](#completing-tmux-targets-in-shells)
+- [Actions](#actions)
+- [What each VOMPECCC package adds](#what-each-vompeccc-package-adds)
+- [Terminal backends](#terminal-backends)
+- [Customization](#customization)
+- [Faces](#faces)
+- [Development](#development)
+
+## How buffers map onto windows
+
+Every buffer belongs to one tmux window, its *home*. Inside the buffer
+tmux works as usual. If you switch windows there with tmux keys, the
+buffer drifts: the lighter shows `tmux→0:3 vim`. Choosing a window from
+tmuxel always takes you to *that window's* buffer and points it back home.
+
+Two buffers can show two windows of the same session side by side. Each
+buffer attaches through a hidden grouped helper session (`_tmuxel_<s>_<w>`).
+tmux's own `PREFIX w` collapses session groups, so helpers stay out of
+sight there too. Helpers are killed with their buffer, and leftovers from
+a crashed Emacs are cleaned up the next time a window is opened. See
+[DESIGN.org](DESIGN.org).
+
+A single control-mode client (`tmux -C`) listens for changes while any
+tmuxel buffer exists: buffers follow window renames, notice drift, move
+with a window moved to another session, and are killed when their window
+closes (see `tmuxel-on-window-close`). It is event-driven, with no polling.
+
+## Install
+
+Requires Emacs 29.1+ and tmux (tested on 3.6a). Everything else is
+optional.
+
+```elisp
+(use-package tmuxel
+  :vc (:url "https://github.com/chiply/tmuxel")
+  :bind-keymap ("C-c t" . tmuxel-command-map)
+  :init
+  ;; Optional: tmux windows in C-x b, and a session per project.
+  (with-eval-after-load 'consult
+    (require 'tmuxel-consult)
+    (add-to-list 'consult-buffer-sources 'tmuxel-consult-source 'append))
+  (with-eval-after-load 'project
+    (add-to-list 'project-switch-commands '(tmuxel-project "tmux") t))
+  :config
+  (tmuxel-mode 1))
+```
+
+`tmuxel-mode` registers the Marginalia annotators, the Embark keymaps, the
+Embark exporter and transformer. It does this whenever those packages
+load, so load order does not matter. Turning it off removes them all and
+stops the monitor.
+
+tmuxel works when Emacs itself runs inside tmux: it unsets `$TMUX` for the
+clients it starts, so tmux agrees to nest them.
+
+## The tree
+
+`tmuxel-switch` lists the windows of every session in tmux's order, one
+section per session. A section's heading sums the session up: its window
+count, whether a client is attached, how many of its windows are open in
+Emacs (`●`), and its last activity. Sessions themselves are not
+candidates; pick them with `tmuxel-switch-session`, act on them with
+`tmuxel-act`.
+
+Each window row carries these columns:
+
+| column | shows |
+|---|---|
+| open | `●` when the window has a tmuxel buffer; `●→` when that buffer drifted to another window (the tooltip says which). Picking the row brings it home |
+| state | what wants attention, most urgent first: `bell`, `exited N` (a failed exit), `activity`, `silent`, then modes that are easy to forget: `synced` (keystrokes go to every pane), `copy mode`, `zoomed`, and `last` (the window you were in before) |
+| panes | the pane count |
+| command | the full command line in the foreground, `npm run dev` rather than tmux's `node` (one `ps` run per prompt; see `tmuxel-annotate-full-command`) |
+| directory | the active pane's working directory |
+| branch | the Git branch of that directory, read from the repository's `HEAD` file with no process run; worktrees work, a detached HEAD shows its short hash |
+| title | the pane title, for windows with several panes (a single pane's title is in the row already, as in `choose-tree`) |
+| activity | how long since the window last saw output |
+
+Pane rows (`tmuxel-switch-pane`) carry the active marker, state (`exited N`,
+`copy mode`), command, directory, branch, title, size and pid.
+
+**Preview.** With Consult, moving over a row previews it: the window's
+own buffer when it is open in Emacs, else a capture of the window with
+every pane laid out the way tmux draws it, borders included (a zoomed
+window shows its zoomed pane). Previews are automatic; set
+`tmuxel-preview` to nil to turn them off.
+
+**Narrowing.** `e SPC` narrows to windows open in Emacs. Where a prompt
+mixes kinds (sessions, windows and panes in `tmuxel-act` or
+`tmuxel-switch-pane`), `s`, `w` and `p` narrow to one kind. Keys are only
+offered when they can narrow something.
+
+**Steady rows.** Symbols the frame's font lacks are drawn by a fallback
+font, often a taller one, and the bold of the selected row can pick yet
+another. tmuxel holds every row to the height of plain text: its own
+glyphs (`■`, `●`, the tree lines) are checked against your font and fall
+back to ASCII when needed, and fallback characters in tmux's text (icons
+in window names, symbols in pane titles) are pinned to one font and
+shrunk to fit. Moving through the list never makes rows jump.
+
+## Commands
+
+| key (`tmuxel-command-map`) | command | |
+|---|---|---|
+| `w` | `tmuxel-switch` | windows, like `PREFIX w`; `C-u` to act instead |
+| `s` | `tmuxel-switch-session` | sessions, like `PREFIX s` |
+| `p` | `tmuxel-switch-pane` | windows and their panes |
+| `a` | `tmuxel-act` | action menu on a session or window (works without Embark) |
+| `l` | `tmuxel-list` | live table of every window |
+| `j` | `tmuxel-project` | this project's session, created in its root if missing |
+| `x` | `tmuxel-send-dwim` | send the region, or the current line, to this buffer's pane |
+| `X` | `tmuxel-send-string` | type text to send to a window |
+| `t` | `tmuxel-send-set-target` | choose the pane this buffer (and project) sends to |
+| `y` | `tmuxel-capture` | a pane's output in a searchable buffer |
+| `P` | `tmuxel-yank` | yank one of tmux's paste buffers |
+| `Y` | `tmuxel-copy-to-tmux` | copy the region (or latest kill) to tmux |
+| `c` / `C` | `tmuxel-new-window` / `tmuxel-new-session` | |
+| `r` / `R` | `tmuxel-rename-window` / `tmuxel-rename-session` | |
+| `k` / `K` | `tmuxel-kill-window` / `tmuxel-kill-session` | |
+| `m`, `<`, `>` | `tmuxel-move-window`, `-left`, `-right` | move to another session, or along the window list |
+| `g` | `tmuxel-reconcile` | resync buffers by hand |
+
+In a tmuxel buffer, window and session commands act on that buffer's own
+window. With `C-u`, they prompt instead.
+
+Not on the map, for your own bindings: `tmuxel-send-region`,
+`tmuxel-send-line`, `tmuxel-send-buffer`, `tmuxel-swap-window`,
+`tmuxel-kill-ring-mode`.
+
+## Bridging Emacs and tmux
+
+### Windows in `consult-buffer`
+
+`tmuxel-consult-source` adds the tmux windows that have no buffer yet to
+`consult-buffer` (`C-x b`); open ones are listed already, as buffers.
+Choosing one opens it, moving over one previews it, `t SPC` narrows to
+them, and Marginalia and Embark treat them as tmux windows. Add it as in
+[Install](#install). The source is plain data, so the file loads without
+Consult.
+
+### Sending code to a pane
+
+Edit in Emacs, run in tmux:
+
+- `tmuxel-send-dwim` sends the region when it is active, else the current line.
+- `tmuxel-send-region`, `tmuxel-send-line`, `tmuxel-send-buffer` do what
+  they say. `tmuxel-send-line` moves to the next line afterwards, to step
+  through a file (`tmuxel-send-advance`).
+
+The first send asks which window or pane to send to. The buffer remembers
+it, and so does its project: every other file of the project sends there
+without asking. `C-u` picks another pane, and so does
+`tmuxel-send-set-target`. A pane that has gone away is forgotten and the
+next send asks again.
+
+Text travels through a tmux paste buffer, so it arrives exactly as
+written, whatever characters it holds. When the program in the pane asked
+for bracketed paste (IPython, node, recent shells), a multi-line block
+arrives as one input instead of line by line (`tmuxel-send-bracketed-paste`).
+Trailing newlines are dropped and Enter is pressed once
+(`tmuxel-send-press-enter`). The sent text flashes briefly.
+
+### Pane output as a buffer
+
+`tmuxel-capture` (or `C` on a row in Embark) shows a pane's whole
+scrollback, colors kept, in a read-only `tmuxel-capture-mode` buffer, so
+isearch, `occur` and `consult-line` work on it. With
+`compilation-minor-mode` on, compiler and test errors in the output are
+links: `next-error` visits each `file:line`, and the buffer's directory
+is the pane's, so relative file names resolve. `g` captures again.
+
+### tmux paste buffers and the kill ring
+
+What tmux copy mode copies lands in tmux's paste buffers, out of Emacs's
+reach. tmuxel bridges them:
+
+- `tmuxel-yank` picks one of tmux's buffers, newest first, annotated with
+  size and age, inserts it and adds it to the kill ring.
+- `tmuxel-copy-to-tmux` puts the region, or the latest kill, in a new tmux
+  buffer.
+- `tmuxel-kill-ring-mode` joins the two for good: every kill also becomes
+  a tmux buffer, and a newer tmux copy is what the next yank inserts, the
+  way the system clipboard works. It calls the cut and paste functions set
+  before it, so the system clipboard keeps working. Off by default, since
+  it changes how every yank works.
+
+### One session per project
+
+`tmuxel-project` opens the tmux session of the current project, creating
+it in the project's root the first time. The session is named after the
+project (`project-name`), with `.` and `:` turned into `_` since tmux
+reserves them; set `tmuxel-project-session-name-function` to name them
+otherwise. Added to `project-switch-commands` (see [Install](#install)),
+it becomes a choice when switching projects.
+
+### A live table of windows
+
+`tmuxel-list` shows every window in a table: session, index, name, open
+marker, state, panes, command, directory, branch, activity. Columns sort
+with a click or `S`. The keys are the Embark window actions (see
+[Actions](#actions)), acting on the window at point: `RET` opens it, `r`
+renames it, `k` kills it, and so on; `.` offers them all as a menu, `g`
+refreshes.
+
+The table keeps itself current while it is on screen: it is redrawn after
+every change the monitor hears of, and every `tmuxel-list-refresh-interval`
+seconds (default 3) for what tmux announces to no one, such as activity,
+bells and the command a shell starts. The `ps` behind the command column
+runs asynchronously, so refreshing never blocks Emacs. Hidden tables are
+not refreshed.
+
+`embark-export` from a tmuxel prompt opens the same table, limited to the
+exported windows, in a buffer of its own.
+
+### Completing tmux targets in shells
+
+`tmuxel-capf` completes tmux targets (`session`, `session:index`,
+`session:index.pane`) after a target flag such as `-t`, `-s` or `-c`, with
+tmuxel's annotations. It is a standard completion-at-point function, so
+Corfu shows it as a popup and Cape can merge it:
+
+```elisp
+(add-hook 'eshell-mode-hook
+          (lambda () (add-hook 'completion-at-point-functions #'tmuxel-capf nil t)))
+```
+
+## Actions
+
+Every action is in `tmuxel-actions`. The Embark keymaps, the fallback
+menu (`tmuxel-act`) and the keys of `tmuxel-list` are all built from it,
+so a new row shows up in all three (toggle `tmuxel-mode` after changing
+it).
+
+- **Any row**: `RET` open, `o` open in other window, `w` copy target,
+  `i` info and options, `c` new window, `N` new session.
+- **Session**: `r` rename, `k` kill (helpers too), `d` detach clients,
+  `#` renumber windows.
+- **Window**: `r` rename, `k` kill, `K` kill others, `m` move to session,
+  `l` link, `u` unlink, `s` swap, `<` `>` move, `L` layout, `|` `-` split,
+  `z` zoom, `y` synchronize-panes, `a` monitor-activity, `x` send text,
+  `X` send keys, `C` capture, `R` respawn, `#` renumber.
+- **Pane**: `k` kill, `b` break out, `j` join into window, `s` swap,
+  `T` title, `M` mark, `|` `-` split, `z` zoom, `x` send text, `X` send
+  keys, `C` capture, `R` respawn.
+
+Killing and respawning ask first (`tmuxel-confirm-destructive`).
+
+## What each VOMPECCC package adds
+
+tmuxel works with any subset of these, and with none of them: a test
+loads it in a bare Emacs and checks that nothing optional is loaded and
+every feature works.
+
+| package | with it | without it |
+|---|---|---|
+| Vertico | tree rows in one section per session | default completion UI (groups still work) |
+| Orderless | `@`/`&` match annotations: command, directory, title | your completion styles |
+| Marginalia | aligned columns, registered per category | the same fields via a builtin annotation function |
+| Prescient | recency order when `tmuxel-sort-order` is `completion` | tmux order (the default anyway) |
+| Embark | per-category actions on any row; `embark-export` to the live table | `C-u tmuxel-switch` / `tmuxel-act` menu |
+| Consult | narrowing, live preview of every pane, history; windows in `consult-buffer` | plain `completing-read` |
+| Corfu / Cape | `tmuxel-capf` popups for `-t TARGET` in shells | standard `completion-at-point` |
+
+Inside tmuxel's prompts the annotations line up on the tree rows Vertico
+shows, which are wider than the strings Marginalia measures, so
+`marginalia-align` is not used there.
+
+## Terminal backends
+
+`tmuxel-terminal-backend` picks the terminal a buffer runs in; `auto`
+takes the first installed of:
+
+| backend | notes |
+|---|---|
+| ghostel 0.67+ | runs the tmux client directly through `ghostel-exec` |
+| ghostel before 0.67 | runs it through a small wrapper script in `tmuxel-cache-directory`, since those releases can only start a shell |
+| vterm | |
+| eat | |
+| term | built in, always available |
+
+Each is covered by its own test (`make test-backends`).
+
+## Customization
+
+**Talking to tmux**
+
+- `tmuxel-tmux-program`: the tmux executable.
+- `tmuxel-tmux-args`: arguments before every tmux command, to target
+  another server: `("-L" "work")` or `("-S" "/path/to/socket")`.
+- `tmuxel-helper-prefix`: name prefix of helper sessions (`_tmuxel_`).
+
+**Buffers**
+
+- `tmuxel-terminal-backend`: `auto`, `ghostel`, `vterm`, `eat` or `term`.
+- `tmuxel-buffer-name-format`: default `"*tmux %s:%i %n*"`; `%s` session
+  name, `%i` window index, `%n` window name, `%S` session id, `%I` window
+  id. Buffers follow renames on the tmux side unless you rename them.
+- `tmuxel-display-buffer-action`: where buffers are shown.
+- `tmuxel-kill-buffer-on-exit`: kill a buffer when its tmux client exits.
+- `tmuxel-on-window-close`: `kill` or `keep` a buffer whose window closed.
+- `tmuxel-monitor`: keep buffers in sync through the control client.
+- `tmuxel-reconcile-delay`: seconds to batch a burst of tmux notifications.
+- `tmuxel-cache-directory`: where tmuxel writes files.
+
+**The tree**
+
+- `tmuxel-sort-order`: `index` (tmux's default), `name`, `time`, or
+  `completion` (leave it to your completion UI, e.g. Prescient).
+- `tmuxel-show-panes`: list panes under their windows in `tmuxel-switch`.
+- `tmuxel-preview`: live preview (on).
+- `tmuxel-narrow-keys`: the narrowing keys and their labels.
+- `tmuxel-annotate-full-command`: the foreground command line instead of
+  tmux's command name (on; one `ps` run per prompt).
+- `tmuxel-annotate-git-branch`: the branch column (on).
+
+**Actions**
+
+- `tmuxel-actions`: the action registry.
+- `tmuxel-confirm-destructive`: ask before killing or respawning.
+- `tmuxel-layouts`: layouts offered by the layout action.
+
+**Sending, capturing, projects, the table**
+
+- `tmuxel-send-press-enter`, `tmuxel-send-bracketed-paste`,
+  `tmuxel-send-advance`: see [Sending code to a pane](#sending-code-to-a-pane).
+- `tmuxel-capture-history`: capture the whole history, not just the screen.
+- `tmuxel-capture-errors`: `compilation-minor-mode` in capture buffers.
+- `tmuxel-project-session-name-function`: a project's session name.
+- `tmuxel-list-refresh-interval`: seconds between refreshes of a visible
+  table, or nil for changes and `g` only.
+
+**Hook**
+
+- `tmuxel-reconcile-functions`: called with the snapshot after each
+  reconcile, i.e. after every tmux change the monitor hears of.
+
+## Faces
+
+| face | used for |
+|---|---|
+| `tmuxel-annotation` | plain annotation fields |
+| `tmuxel-annotation-flags` | the open marker, `activity`, `silent`, `synced` |
+| `tmuxel-annotation-alert` | `bell` and a failed exit |
+| `tmuxel-annotation-state` | `copy mode`, `zoomed`, `last`, a clean exit |
+| `tmuxel-annotation-command` | the command column |
+| `tmuxel-annotation-path` | working directories |
+| `tmuxel-annotation-branch` | Git branches |
+| `tmuxel-annotation-title` | pane titles |
+| `tmuxel-preview-border` | pane borders in previews |
+| `tmuxel-drift` | the lighter while a buffer has drifted |
+
+## Development
+
+Everything goes through the Makefile, and CI runs the same targets:
+
+```sh
+make compile            # byte-compile, warnings are errors
+make test               # unit and feature tests in a bare emacs -Q
+make test-degrade       # proves no optional package is needed
+make deps               # Consult, Marginalia, Embark and linters into .deps/
+make test-integration   # the tests with Consult, Marginalia and Embark present
+make test-backends      # ghostel, vterm, eat and term (test/run-backend-tests.sh)
+make lint               # package-lint, checkdoc, relint
+```
+
+`make test-backends` tests each terminal package whose directory is set
+in `TMUXEL_GHOSTEL_DIR` (colon-separated, for a release before and after
+0.67), `TMUXEL_VTERM_DIR` and `TMUXEL_EAT_DIR`; the built-in `term`
+always runs. The CI workflow shows how to fetch each one.
+
+The tests start their own tmux server (`-L tmuxel-test-<pid>`) and never
+touch yours.

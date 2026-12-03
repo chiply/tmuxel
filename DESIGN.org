@@ -1,0 +1,170 @@
+#+TITLE: tmuxel — design
+#+DATE: 2026-11-25
+
+* Goal
+
+Instant access to tmux sessions, windows and panes from Emacs, shaped like
+tmux's own =PREFIX w= (=choose-tree=), built as an ICR application on the
+VOMPECCC substrate, and degrading gracefully under any subset of it.
+
+1. =tmuxel-switch= prompts with the tmux tree in tmux's order.  RET on a
+   window opens it in a terminal buffer (ghostel preferred), or switches to
+   that buffer if it is already open.
+2. Each buffer belongs to exactly one tmux window (its /home/) and is named
+   from the same facts =PREFIX w= shows: =*tmux 0:2 nvim*=.
+3. Inside the buffer you drive tmux normally.  If you change windows with
+   tmux keys there, the buffer is allowed to /drift/ (show another window);
+   the mode line says so.  Picking a window from the tmuxel UI always lands
+   on /that window's/ buffer and snaps it back home if it drifted.
+4. Actions on sessions/windows/panes (rename, kill, move, swap, link, split,
+   layouts, zoom, send-keys, capture …) hang off the same candidates through
+   Embark, or through a built-in action menu when Embark is absent.
+
+* Key mechanism: one helper session per buffer
+
+All clients attached to one tmux session share that session's /current
+window/.  Two buffers showing two windows of session =0= therefore cannot
+both attach to =0=.  Each buffer instead attaches to a /grouped/ helper
+session:
+
+#+begin_src sh
+tmux new-session -d -t '$0' -s '_tmuxel_0_5' \; \
+     select-window -t '=_tmuxel_0_5:@5'
+tmux attach-session -t '=_tmuxel_0_5'      # run inside the terminal buffer
+#+end_src
+
+A grouped session shares its group's windows but has its own current
+window.  The helper's name encodes the ids, never names, of its origin
+session and home window (=_tmuxel_<session-id>_<window-id>=), so renames
+never orphan it.
+
+- Pollution: =choose-tree= squashes session groups by default (no =-G=), so
+  helpers do not show up in =PREFIX w= from a normal client.  tmuxel filters
+  them from every listing it makes.
+- Lifetime: killing the buffer kills the helper, synchronously.  An
+  asynchronous kill can land after the same window is reopened and take the
+  new helper with it; the test suite caught exactly that.  A helper whose
+  origin session or home window is gone is killed through its buffer by the
+  reconciler, because a group keeps windows alive for as long as any member
+  exists.
+- Crash safety: each =tmuxel-open= garbage-collects helpers that no client
+  is attached to and no buffer in this Emacs owns.  Another Emacs's helpers
+  are attached, so they survive.  =destroy-unattached= was the first plan
+  and does not work: set on a session nobody has attached to yet, tmux
+  destroys it on the spot, and tmux runs nothing chained after
+  =attach-session=, so it cannot be set right after the attach either.
+  Both were verified on tmux 3.6a.
+- Drift restore is =switch-client -c <tty> -t <helper>= followed by
+  =select-window -t <helper>:@<id>=.  The tmux client name *is* the tty of
+  the terminal buffer's process (=process-tty-name=).
+
+* Order: exactly choose-tree's
+
+Read from tmux 3.6a =window-tree.c=: sessions sort by *id* (=-O index=, the
+default), then windows by index, then panes by index.  =-O name= sorts by
+name; =-O time= sorts by activity, newest first.  =tmuxel-sort-order= mirrors
+the three.  A fourth value, =completion=, hands sorting to the completion UI
+(e.g. prescient's recency).  Row text follows choose-tree's default format:
+=name= + =window_flags=, the pane title when it differs from the host, and
+=N windows (group …) (attached)= for sessions.
+
+* Candidates: the shared currency
+
+As in spot, a candidate is a string plus properties, and every layer keys off
+the category:
+
+| property         | value                                                  |
+|------------------+--------------------------------------------------------|
+| =multi-category= | =(tmuxel-session . "$0")=, =(tmuxel-window . "$0:@5")=, |
+|                  | =(tmuxel-pane . "%12")=                                |
+| =tmuxel=         | the record (=cl-defstruct=) the row was built from      |
+
+The completion table's category is =multi-category=, the protocol that
+=consult--multi= uses and that Marginalia and Embark both understand without
+Consult.  The =cdr= is a /canonical tmux target/ (ids, not names).  Actions
+therefore receive a plain string that tmux itself accepts and that survives
+having its text properties stripped.  =tmuxel--resolve= turns it back into a
+record.
+
+Visible string: =0= for a session, =0:2 nvim= for a window, =0:2.1 zsh= for
+a pane.  Strings are unique, and matching includes the session name, so
+=emacs= narrows to session =emacs= and all of its windows.  The group
+function shows them as a tree under a per-session heading (just the name;
+the session row's annotation carries choose-tree's =N windows (attached)=):
+=▣ 0=, =├─ 2: nvim*=, =│  └─ 1: zsh*=.
+
+* Layering and graceful degradation
+
+| layer       | with the package                                   | without it                                     |
+|-------------+----------------------------------------------------+------------------------------------------------|
+| Vertico     | renders groups and the tree; multiform per category | default completion UI (groups still work, 28+)  |
+| Orderless   | =@= matches annotations (command, path, title)      | user's completion styles                       |
+| Marginalia  | aligned columns via =marginalia--truncate=, registered per category | same fields through the builtin =annotation-function= (=:align-to=) |
+| Prescient   | =tmuxel-sort-order= = =completion= gives recency     | tmux order (default anyway)                    |
+| Embark      | per-category keymaps built from the action registry | =tmuxel-act= / =C-u M-x tmuxel-switch= menu from the same registry |
+| Consult     | narrowing (=e=, plus =s= =w= =p= where kinds mix), live preview, input history; =tmuxel-consult-source= for =consult-buffer= | =completing-read= with the same table          |
+| Corfu/Cape  | =tmuxel-capf= popups for =-t TARGET= in shells       | plain =completion-at-point=                     |
+| ghostel     | =ghostel-exec= (≥ 0.67) or the legacy =ghostel-shell= path (0.14) | vterm → eat → term (built in)                   |
+
+Nothing is =require='d unconditionally except =cl-lib=, =subr-x= and
+=seq=.  Optional integrations live in their own files and are wired with
+=with-eval-after-load=, so load order never matters.  Embark keymaps are
+plain keymaps whose parent becomes =embark-general-map= once Embark loads.
+
+* Event flow
+
+A single control-mode client (=tmux -C attach -f no-output,ignore-size,read-only=)
+runs while any tmuxel buffer exists.  It attaches to one of the helper
+sessions, so it adds no session of its own.  Tests on tmux 3.6a showed that
+one control client receives =%session-window-changed= for every session,
+plus window add, close and rename events.
+
+Replies to our own commands carry flag bit 1 in =%begin=; the block that
+answers the attach itself does not, and is skipped.  A command list sent
+on one line (=a ; b=) is answered with one block per command.
+
+Every relevant notification schedules one debounced /reconcile/.  The
+reconcile is a single =list-windows -a= and =list-clients= query sent over the
+control channel itself (=%begin=/=%end= framing), so it forks nothing.  It:
+
+- renames buffers whose window, session or index changed;
+- re-homes a buffer whose window moved to another session (new helper, the
+  client is switched over, the old helper is killed);
+- recomputes drift (what each buffer's client is actually showing) and
+  refreshes the lighter;
+- kills buffers (per =tmuxel-on-window-close=) and helpers whose home is gone.
+
+User commands use synchronous =call-process= (one fork per prompt) so their
+data is never stale.
+
+* Files
+
+| file                  | concern                                                    |
+|-----------------------+------------------------------------------------------------|
+| =tmuxel.el=           | customization, =tmuxel-mode=, entry points                  |
+| =tmuxel-tmux.el=      | running tmux, formats, records, ordering, helper naming     |
+| =tmuxel-terminal.el=  | backends, buffer registry, open/restore, naming, drift      |
+| =tmuxel-monitor.el=   | control-mode client, notification parsing, reconcile        |
+| =tmuxel-read.el=      | candidates, table + metadata, Consult/fallback readers, preview |
+| =tmuxel-annotate.el=  | field specs → Marginalia or builtin annotations             |
+| =tmuxel-actions.el=   | action functions, commands, registry, fallback menu         |
+| =tmuxel-embark.el=    | keymaps generated from the registry                        |
+| =tmuxel-capf.el=      | =completion-at-point= for tmux targets                      |
+
+* Decisions
+
+- *Drift is allowed* (user call 2026-11-25): tmux-side navigation inside a
+  buffer is not fought.  The UI is the authority on "show me window X".
+- *Ids over names* everywhere state is kept (helper names, targets,
+  identities); names are only for display.
+- *Actions are functions of a target string*, not commands: Embark calls
+  them directly, the fallback menu calls them directly, and thin
+  =tmuxel-…= commands wrap them for =M-x=.
+- *No tmux.conf mutation.*  No hooks are installed on the server; the control
+  client is the only observer.
+
+* Not in v1
+
+- =embark-export= to a dedicated list mode (=embark-collect= already works).
+- Remote tmux over TRAMP (the tmux layer takes =tmuxel-tmux-program= and
+  =tmuxel-tmux-args=, so =-L=/=-S= sockets work today).

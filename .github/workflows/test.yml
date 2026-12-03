@@ -1,0 +1,122 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Every job calls a Makefile target, so a red job reproduces locally
+# with the same `make' command.
+
+jobs:
+  test:
+    # Unit and feature tests in a bare Emacs, across the supported range.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        emacs: ["29.1", "30.1", snapshot]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: ${{ matrix.emacs }}
+      - name: Install tmux
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install tmux
+          else sudo apt-get update && sudo apt-get install -y tmux; fi
+          tmux -V
+      - run: make compile
+      - run: make test
+
+  degrade:
+    # Nothing optional installed: proves tmuxel needs none of Consult,
+    # Marginalia, Embark or a terminal package.
+    strategy:
+      fail-fast: false
+      matrix:
+        emacs: ["29.1", "30.1"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: ${{ matrix.emacs }}
+      - run: sudo apt-get update && sudo apt-get install -y tmux
+      - run: make test-degrade
+
+  integration:
+    # The same features with Consult, Marginalia and Embark present.
+    strategy:
+      fail-fast: false
+      matrix:
+        emacs: ["29.1", "30.1"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: ${{ matrix.emacs }}
+      - run: sudo apt-get update && sudo apt-get install -y tmux
+      - run: make deps
+      - run: make test-integration
+
+  lint:
+    # What MELPA reviewers run: package-lint, checkdoc, relint, and a
+    # byte-compile with warnings as errors.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: "30.1"
+      - run: make deps
+      - run: make compile
+      - run: make lint
+
+  backends:
+    # Each terminal package tmuxel can run in: ghostel through the legacy
+    # wrapper (0.14) and through `ghostel-exec' (0.67+), vterm, eat, and
+    # the built-in term.  All run in --batch; no display is needed.
+    strategy:
+      fail-fast: false
+      matrix:
+        emacs: ["29.4", "30.1"]
+    runs-on: ubuntu-latest
+    env:
+      DEPS: ${{ github.workspace }}/.deps-backends
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: ${{ matrix.emacs }}
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux cmake libtool-bin libvterm-dev build-essential
+      - name: vterm, its module built against the system libvterm
+        run: |
+          git clone --depth 1 https://github.com/akermu/emacs-libvterm "$DEPS/vterm"
+          cmake -S "$DEPS/vterm" -B "$DEPS/vterm/build" -DUSE_SYSTEM_LIBVTERM=ON
+          cmake --build "$DEPS/vterm/build"
+          test -f "$DEPS/vterm/vterm-module.so"
+      - name: eat
+        run: git clone --depth 1 https://codeberg.org/akib/emacs-eat "$DEPS/eat"
+      - name: ghostel 0.14 (legacy path) and 0.67 (ghostel-exec), prebuilt modules
+        run: |
+          base=https://github.com/dakra/ghostel/releases/download
+          git clone --depth 1 --branch v0.14.0 https://github.com/dakra/ghostel "$DEPS/ghostel-0.14"
+          curl -fsSL -o "$DEPS/ghostel-0.14/ghostel-module.so" "$base/v0.14.0/ghostel-module-x86_64-linux.so"
+          git clone --depth 1 --branch v0.67.0 https://github.com/dakra/ghostel "$DEPS/ghostel-0.67"
+          # 0.67 keeps its elisp in lisp/ and its module, with a version
+          # sidecar, in the repository root.
+          curl -fsSL -o "$DEPS/ghostel-0.67/ghostel-module.so" "$base/v0.67.0/ghostel-module-x86_64-linux.so"
+          printf '0.67.0\n' > "$DEPS/ghostel-0.67/ghostel-module.version"
+      - name: Backend tests
+        env:
+          TMUXEL_GHOSTEL_DIR: ${{ env.DEPS }}/ghostel-0.14:${{ env.DEPS }}/ghostel-0.67/lisp
+          TMUXEL_VTERM_DIR: ${{ env.DEPS }}/vterm
+          TMUXEL_EAT_DIR: ${{ env.DEPS }}/eat
+        run: make test-backends
