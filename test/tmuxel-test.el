@@ -300,11 +300,11 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
       ;; titles are cut short.
       (tmuxel-test--tmux "select-pane" "-t" "=work:1" "-T" "deploy logs")
       (should (tmuxel-test--wait (lambda () (equal (buffer-name buf)
-                                                   "*tmux work:1 editor: \"deploy logs\"*"))))
+                                                   "*deploy logs — tmux work:1 editor*"))))
       (let ((tmuxel-buffer-name-title-width 6))
         (tmuxel-test--tmux "select-pane" "-t" "=work:1" "-T" "tail -f app.log")
         (should (tmuxel-test--wait (lambda () (equal (buffer-name buf)
-                                                     "*tmux work:1 editor: \"tail …\"*")))))
+                                                     "*tail … — tmux work:1 editor*")))))
       ;; Drift is noticed from notifications alone.
       (tmuxel-test--tmux "select-window" "-t"
                          (concat "=" (buffer-local-value 'tmuxel--helper buf) ":0"))
@@ -320,7 +320,7 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
                  (lambda () (equal (car (buffer-local-value 'tmuxel--home buf))
                                    (tmuxel-test--session-id "zeta")))))
         (should (tmuxel-test--wait
-                 (lambda () (string-prefix-p "*tmux zeta:" (buffer-name buf)))))
+                 (lambda () (string-match-p "tmux zeta:" (buffer-name buf)))))
         ;; Killing the window kills the buffer and, with it, the helper.
         (tmuxel-test--tmux "kill-window" "-t" wid)
         (should (tmuxel-test--wait (lambda () (not (buffer-live-p buf)))))
