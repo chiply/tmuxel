@@ -181,10 +181,33 @@ candidate whose `multi-category' another program set, such as a
   (pcase (car (get-text-property 0 'multi-category cand))
     ('tmuxel-session 'session) ('tmuxel-window 'window) ('tmuxel-pane 'pane)))
 
+(declare-function orderless-highlight-matches "ext:orderless" (regexps strings))
+
+(defun tmuxel--highlight-row (row)
+  "Return ROW highlighted like a candidate matching the minibuffer input.
+The completion UI highlights the candidate string, but shows the tree
+ROW in its place, so the matches are found again in ROW: through
+`completion-styles' when ROW matches the whole input, else (as when
+the input names a session, which ROW leaves to its heading) through
+Orderless for the parts of the input ROW does match."
+  (let ((input (and (minibufferp) (minibuffer-contents-no-properties))))
+    (if (or (null input) (string-empty-p input))
+        row
+      (or (let ((completion-lazy-hilit nil))
+            (car-safe (ignore-errors
+                        ;; A copy: some styles add their faces in place.
+                        (completion-all-completions input (list (copy-sequence row))
+                                                    nil (length input)))))
+          (and (fboundp 'orderless-highlight-matches)
+               (car (ignore-errors (orderless-highlight-matches input (list row)))))
+          row))))
+
 (defun tmuxel--group (cand transform)
   "Group function: CAND's session heading, or its tree row if TRANSFORM."
   (if transform
-      (or (get-text-property 0 'tmuxel-display cand) cand)
+      (if-let* ((row (get-text-property 0 'tmuxel-display cand)))
+          (tmuxel--highlight-row row)
+        cand)
     (get-text-property 0 'tmuxel-group cand)))
 
 (defun tmuxel--align-column-for (cands)

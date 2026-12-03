@@ -504,6 +504,20 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
         (should (eq (get-text-property 0 'face (tmuxel--window-state w))
                     'tmuxel-annotation-alert))))))
 
+(ert-deftest tmuxel-test-row-highlight ()
+  ;; The tree row shown in place of the candidate carries the matches
+  ;; of the minibuffer input, and the stored row is left untouched.
+  (let ((row "├─ 1: a2: \"deploy logs\"")
+        (completion-styles '(basic substring)))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'minibufferp) #'always)
+                ((symbol-function 'minibuffer-contents-no-properties)
+                 (lambda () "deploy")))
+        (let ((hl (tmuxel--highlight-row row)))
+          (should (equal (substring-no-properties hl) row))
+          (should (text-property-not-all 0 (length hl) 'face nil hl))
+          (should-not (text-property-not-all 0 (length row) 'face nil row)))))))
+
 (ert-deftest tmuxel-test-full-command ()
   (tmuxel-test--with-server
     (let ((a2 (tmuxel-test--target "alpha" 1)))
