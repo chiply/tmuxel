@@ -43,6 +43,9 @@ test-integration:
 test-backends:
 	sh test/run-backend-tests.sh
 
+# checkdoc's verb check is on by default before Emacs 31; turn it on so
+# a newer local Emacs agrees with CI.
+#
 # package-lint warns about the two `with-eval-after-load' calls that
 # register with Marginalia and Embark whenever they load; they run inside
 # `tmuxel-mode', not at load time, so warnings are shown but not fatal.
@@ -52,7 +55,9 @@ lint:
 	        package-lint-batch-fail-on-warnings nil))" \
 	  -f package-lint-batch-and-exit $(SRCS)
 	@for f in $(SRCS); do \
-	  out=$$($(BATCH) --eval "(checkdoc-file \"$$f\")" 2>&1); \
+	  out=$$($(BATCH) --eval "(progn (require 'checkdoc) \
+	    (setq checkdoc-verb-check-experimental-flag t) \
+	    (checkdoc-file \"$$f\"))" 2>&1); \
 	  if echo "$$out" | grep -q "^$$f:[0-9]*:"; then echo "$$out"; exit 1; fi; \
 	done; echo "checkdoc: clean"
 	$(BATCH) $(WITH_DEPS) -l relint -f relint-batch $(SRCS) test/*.el

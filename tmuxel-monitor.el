@@ -235,7 +235,7 @@ any command failed."
      (tmuxel-reconcile (tmuxel--parse lines)))))
 
 (defun tmuxel--drift-of (buffer snap)
-  "Describe what BUFFER's client shows in SNAP, unless it is home."
+  "Describe the window BUFFER's client is on in SNAP, unless it is home."
   (with-current-buffer buffer
     (when-let* ((client (tmuxel--buffer-client buffer snap)))
       (let ((cwid (tmuxel-client-window-id client)))

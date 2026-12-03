@@ -123,7 +123,7 @@ rename them yourself."
             (tmuxel-buffers)))
 
 (defun tmuxel-buffer-drift (&optional buffer)
-  "Return what BUFFER shows instead of its home window, or nil."
+  "Return the window BUFFER is on instead of its home window, or nil."
   (buffer-local-value 'tmuxel--drift (or buffer (current-buffer))))
 
 (defun tmuxel--buffer-process (buffer)
@@ -326,7 +326,7 @@ SNAP is the current snapshot.  Return the helper's name."
           (list "attach-session" "-t" (tmuxel-exact helper))))
 
 (defun tmuxel--collect-garbage (snap)
-  "Kill helpers in SNAP that no client uses and no buffer here owns.
+  "Kill helpers in SNAP with no client attached and no buffer here owning them.
 A helper outlives its buffer only when Emacs dies without running
 `kill-buffer-hook'.  tmux's `destroy-unattached' cannot cover that
 case: set before a client attaches it destroys the session at once,

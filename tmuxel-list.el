@@ -136,7 +136,7 @@ The `ps' run behind the command column is asynchronous."
       (kill-buffer out))))
 
 (defun tmuxel-list--run-ps ()
-  "Start an asynchronous `ps' for the command column, unless one runs."
+  "Start an asynchronous `ps' for the command column, unless one is live."
   (when (and tmuxel-annotate-full-command (not (process-live-p tmuxel-list--ps)))
     (setq tmuxel-list--ps
           (ignore-errors

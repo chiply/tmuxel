@@ -274,7 +274,7 @@ Signal `tmuxel-error' with tmux's message on failure."
      :clients (nreverse clients))))
 
 (defun tmuxel--no-server-p (err)
-  "Return non-nil when ERR says there is no tmux server."
+  "Return non-nil when ERR is tmux reporting that no server is running."
   (string-match-p "no server running\\|error connecting to\\|No such file"
                   (or (car-safe (cdr err)) "")))
 

@@ -95,11 +95,13 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y tmux cmake libtool-bin libvterm-dev build-essential
-      - name: vterm, its module built against the system libvterm
+          sudo apt-get install -y tmux cmake libtool-bin build-essential
+      - name: vterm, its module linked against a bundled libvterm
+        # setup-emacs's Emacs comes from Nix and cannot see Ubuntu's
+        # shared libvterm, so vterm builds and statically links its own.
         run: |
           git clone --depth 1 https://github.com/akermu/emacs-libvterm "$DEPS/vterm"
-          cmake -S "$DEPS/vterm" -B "$DEPS/vterm/build" -DUSE_SYSTEM_LIBVTERM=ON
+          cmake -S "$DEPS/vterm" -B "$DEPS/vterm/build" -DUSE_SYSTEM_LIBVTERM=OFF
           cmake --build "$DEPS/vterm/build"
           test -f "$DEPS/vterm/vterm-module.so"
       - name: compat, which ghostel 0.67 and eat need on Emacs 29
