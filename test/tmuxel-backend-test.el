@@ -28,7 +28,8 @@
 (defun tmuxel-backend-test--loadable-p (feature)
   "Return non-nil when FEATURE can be loaded (and load it)."
   (and (locate-library (symbol-name feature))
-       (condition-case nil (progn (require feature) t) (error nil))))
+       (condition-case err (progn (require feature) t)
+         (error (message "Cannot load %s: %S" feature err) nil))))
 
 (defun tmuxel-backend-test--ghostel-p (exec)
   "Return non-nil when a ghostel is loadable whose `ghostel-exec' is EXEC.

@@ -10,6 +10,7 @@
 
 (require 'ert)
 (require 'tmuxel-test)
+(require 'project)
 
 (defun tmuxel-features--screen (target)
   "Return the visible text of TARGET."
@@ -147,6 +148,9 @@
   (skip-unless (executable-find "git"))
   (tmuxel-test--with-server
     (let* ((parent (make-temp-file "tmuxel-proj" t))
+           ;; Keep `project-current' from writing ~/.emacs.d/projects.
+           (project-list-file (expand-file-name "projects" parent))
+           (project--list nil)
            (root (file-name-as-directory (expand-file-name "my.proj" parent))))
       (unwind-protect
           (progn

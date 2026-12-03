@@ -6,6 +6,8 @@
 #                       one without, or both
 #   TMUXEL_VTERM_DIR    dir holding vterm.el and vterm-module.so
 #   TMUXEL_EAT_DIR      dir holding eat.el
+#   TMUXEL_LOAD_PATH    colon-separated dirs every run gets, for the
+#                       packages' own dependencies (compat on Emacs 29)
 #   EMACS               Emacs to run (default: emacs)
 #   TMUXEL_TIMEOUT      seconds per Emacs run (default: 180)
 #
@@ -18,6 +20,12 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 emacs=${EMACS:-emacs}
 limit=${TMUXEL_TIMEOUT:-180}
 status=0
+
+if [ -n "${TMUXEL_LOAD_PATH:-}" ]; then
+  # The trailing colon keeps Emacs's own load-path after these dirs.
+  EMACSLOADPATH="$TMUXEL_LOAD_PATH:${EMACSLOADPATH:-}"
+  export EMACSLOADPATH
+fi
 
 if command -v timeout >/dev/null 2>&1; then to="timeout $limit"
 elif command -v gtimeout >/dev/null 2>&1; then to="gtimeout $limit"
@@ -33,7 +41,7 @@ run() {
           -l "$here/test/tmuxel-backend-test.el" \
           --eval "(ert-run-tests-batch-and-exit '$test)" 2>&1)
   rc=$?
-  echo "$out" | grep -E '^ *(passed|FAILED|skipped) ' || true
+  echo "$out" | grep -E '^ *(passed|FAILED|skipped) |^Cannot load ' || true
   if [ $rc -ne 0 ]; then
     echo "$out" | sed -n '/condition:/,/FAILED/p'
     [ $rc -eq 124 ] && echo "timed out after ${limit}s"

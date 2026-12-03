@@ -159,7 +159,7 @@ where every row is one cell high, the first candidate is used."
     (cdr (buffer-text-pixel-size nil (selected-window)))))
 
 (defun tmuxel--steady-face (ch)
-  "Return a face that keeps CH from changing its row's height, or nil.
+  "Return a face that stops CH from changing its row's height, or nil.
 A char the frame's font lacks is drawn by a fallback font, and the
 bold of the selected row can pick a different, taller fallback.  The
 face pins CH's weight and slant to the default's, and shrinks it
@@ -377,7 +377,7 @@ shows instead as its tooltip: picking the row brings it back home."
   (truncate-string-to-width str width 0 ?\s (tmuxel--glyph "…" "...")))
 
 (defun tmuxel--face (str face)
-  "Return STR in FACE; a nil FACE keeps the faces STR already has."
+  "Return STR in FACE, or STR unchanged when FACE is nil."
   (if face (propertize str 'face face) str))
 
 (defun tmuxel--render (fields marginalia)

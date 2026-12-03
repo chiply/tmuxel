@@ -73,6 +73,10 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
                                                   "-F" "#{session_name} #{session_id}")
                                "\n" t))))
 
+(defun tmuxel-test--pane-tty (target)
+  "Return the tty of TARGET's active pane."
+  (string-trim (tmuxel--call "display-message" "-p" "-t" target "#{pane_tty}")))
+
 (defun tmuxel-test--target (session index)
   "Return the canonical target of SESSION:INDEX."
   (concat (tmuxel-test--session-id session) ":"
@@ -498,6 +502,14 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
   (tmuxel-test--with-server
     (let ((a2 (tmuxel-test--target "alpha" 1)))
       (tmuxel--call "respawn-pane" "-k" "-t" a2 "sleep 61")
+      ;; Until it execs, the respawned child still carries the server's
+      ;; argv, so wait for ps to show the new command.
+      (should (tmuxel-test--wait
+               (lambda ()
+                 (let ((tmuxel--extras (tmuxel--extras-for-prompt)))
+                   (equal (tmuxel--command
+                           (tmuxel-test--pane-tty a2) "sleep")
+                          "sleep 61")))))
       (let* ((w (seq-find (lambda (w) (equal (tmuxel-window-target w) a2))
                           (tmuxel-snapshot-windows (tmuxel-snapshot))))
              (tmuxel--align-column 30))
