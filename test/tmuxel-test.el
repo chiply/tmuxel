@@ -296,6 +296,15 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
       (tmuxel-test--tmux "rename-session" "-t" "=alpha" "work")
       (should (tmuxel-test--wait (lambda () (equal (buffer-name buf)
                                                    "*tmux work:1 editor*"))))
+      ;; A pane title arrives through the subscription, and long
+      ;; titles are cut short.
+      (tmuxel-test--tmux "select-pane" "-t" "=work:1" "-T" "deploy logs")
+      (should (tmuxel-test--wait (lambda () (equal (buffer-name buf)
+                                                   "*tmux work:1 editor: \"deploy logs\"*"))))
+      (let ((tmuxel-buffer-name-title-width 6))
+        (tmuxel-test--tmux "select-pane" "-t" "=work:1" "-T" "tail -f app.log")
+        (should (tmuxel-test--wait (lambda () (equal (buffer-name buf)
+                                                     "*tmux work:1 editor: \"tail …\"*")))))
       ;; Drift is noticed from notifications alone.
       (tmuxel-test--tmux "select-window" "-t"
                          (concat "=" (buffer-local-value 'tmuxel--helper buf) ":0"))

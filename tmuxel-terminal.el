@@ -62,11 +62,12 @@
   :type '(choice (const :tag "First available" auto)
                  (const ghostel) (const vterm) (const eat) (const term)))
 
-(defcustom tmuxel-buffer-name-format "*tmux %s:%i %n*"
+(defcustom tmuxel-buffer-name-format "*tmux %s:%i %n%t*"
   "Format of tmuxel buffer names, after `PREFIX w'.
 %s session name, %i window index, %n window name, %S session id,
-%I window id.  Buffers follow renames on the tmux side unless you
-rename them yourself."
+%I window id, %t \\=`: \"TITLE\"' when the window's active pane has a
+title (as `PREFIX w' shows it), else nothing.  Buffers follow renames
+and title changes on the tmux side unless you rename them yourself."
   :group 'tmuxel
   :type 'string)
 
@@ -173,6 +174,21 @@ has no pid or tty; ghostel records the child's pid in `ghostel--pid'."
 
 ;;;; Naming
 
+(defcustom tmuxel-buffer-name-title-width 40
+  "Longest pane title, in columns, that `%t' puts in a buffer name."
+  :group 'tmuxel
+  :type 'natnum)
+
+(defun tmuxel--buffer-name-title (window)
+  "Return the `%t' part of WINDOW's buffer name."
+  (let ((title (tmuxel--title (tmuxel-window-title window)
+                              (tmuxel-window-host window))))
+    (if (string-empty-p title)
+        ""
+      (format ": \"%s\"" (truncate-string-to-width
+                           (string-trim title) tmuxel-buffer-name-title-width
+                           nil nil "…")))))
+
 (defun tmuxel--buffer-name (window)
   "Return the buffer name for WINDOW record."
   (format-spec tmuxel-buffer-name-format
@@ -180,7 +196,8 @@ has no pid or tty; ghostel records the child's pid in `ghostel--pid'."
                  (?i . ,(tmuxel-window-index window))
                  (?n . ,(tmuxel-window-name window))
                  (?S . ,(tmuxel-window-session-id window))
-                 (?I . ,(tmuxel-window-id window)))))
+                 (?I . ,(tmuxel-window-id window))
+                 (?t . ,(tmuxel--buffer-name-title window)))))
 
 (defun tmuxel--rename (buffer window)
   "Rename BUFFER after WINDOW unless the user renamed it by hand."

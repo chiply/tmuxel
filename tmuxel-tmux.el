@@ -392,6 +392,17 @@ With no server running, return an empty snapshot."
     (cons (concat "$" (match-string 1 name))
           (concat "@" (match-string 2 name)))))
 
+;;;; Titles
+
+(defun tmuxel--title (title host)
+  "Return TITLE unless it is empty or just the host name.
+choose-tree hides a title equal to HOST (the short host name); tmux's
+default title is often the fully qualified name, hidden here as well."
+  (if (or (null title) (string-empty-p title) (equal title host)
+          (and host (string-prefix-p (concat host ".") title)))
+      ""
+    title))
+
 ;;;; Targets
 
 (defun tmuxel-exact (name)

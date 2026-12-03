@@ -110,15 +110,6 @@ A plist: :commands maps a tty to its foreground command line, and
                    ((< secs 86400) (format "%dh ago" (/ secs 3600)))
                    (t (format "%dd ago" (/ secs 86400))))))))
 
-(defun tmuxel--title (title host)
-  "Return TITLE unless it is empty or just the host name.
-choose-tree hides a title equal to HOST (the short host name); tmux's
-default title is often the fully qualified name, hidden here as well."
-  (if (or (null title) (string-empty-p title) (equal title host)
-          (and host (string-prefix-p (concat host ".") title)))
-      ""
-    title))
-
 ;;;; Glyphs
 
 (defvar tmuxel--glyph-cache (make-hash-table :test #'equal)

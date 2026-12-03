@@ -2,7 +2,8 @@
 
 A bridge between Emacs and tmux. tmux's `PREFIX w` tree lives in the
 minibuffer: pick a window and it opens in a terminal buffer of its own
-(ghostel when installed), named the way tmux names it: `*tmux 0:2 nvim*`.
+(ghostel when installed), named the way tmux names it, plus the pane's title when it has one:
+`*tmux 0:2 nvim*`, `*tmux 0:3 zsh: "deploy logs"*`.
 Pick it again and you are switched back to that buffer.
 
 Around that core, tmuxel carries the rest of the traffic between the two:
@@ -326,9 +327,12 @@ Each is covered by its own test (`make test-backends`).
 **Buffers**
 
 - `tmuxel-terminal-backend`: `auto`, `ghostel`, `vterm`, `eat` or `term`.
-- `tmuxel-buffer-name-format`: default `"*tmux %s:%i %n*"`; `%s` session
+- `tmuxel-buffer-name-format`: default `"*tmux %s:%i %n%t*"`; `%s` session
   name, `%i` window index, `%n` window name, `%S` session id, `%I` window
-  id. Buffers follow renames on the tmux side unless you rename them.
+  id, `%t` `: "TITLE"` when the window's active pane has a title (else
+  nothing). Buffers follow renames and title changes on the tmux side
+  (titles need tmux 3.2+) unless you rename them yourself.
+- `tmuxel-buffer-name-title-width`: longest title `%t` shows (40 columns).
 - `tmuxel-display-buffer-action`: where buffers are shown.
 - `tmuxel-kill-buffer-on-exit`: kill a buffer when its tmux client exits.
 - `tmuxel-on-window-close`: `kill` or `keep` a buffer whose window closed.

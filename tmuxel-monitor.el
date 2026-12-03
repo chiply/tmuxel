@@ -88,9 +88,17 @@ see the server change too (a dashboard redraws from here).")
   "Consecutive monitor exits before tmux said anything.")
 
 (defconst tmuxel--monitor-ignored
-  '("output" "extended-output" "pause" "continue" "subscription-changed"
+  '("output" "extended-output" "pause" "continue"
     "message" "config-error" "paste-buffer-changed" "paste-buffer-deleted")
   "Notifications that never change what tmuxel buffers show.")
+
+;; tmux sends no notification when a pane's title changes, so the
+;; monitor subscribes to every title on the server (tmux 3.2+); a
+;; change arrives as %subscription-changed, at most once a second.
+(defconst tmuxel--monitor-subscription
+  (concat "tmuxel-titles::"
+          "#{S:#{W:#{P:#{pane_id}=#{pane_title}" tmuxel--sep "}}}")
+  "The `refresh-client -B' subscription that reports title changes.")
 
 ;;;; Quoting and sending
 
@@ -192,7 +200,11 @@ any command failed."
            :coding 'utf-8-unix
            :noquery t
            :filter #'tmuxel--monitor-filter
-           :sentinel #'tmuxel--monitor-sentinel))))
+           :sentinel #'tmuxel--monitor-sentinel))
+    ;; Older tmux rejects -B; titles then refresh with other changes.
+    (tmuxel--monitor-send
+     `(("refresh-client" "-B" ,tmuxel--monitor-subscription))
+     #'ignore)))
 
 (defun tmuxel--monitor-stop ()
   "Stop the control client."
