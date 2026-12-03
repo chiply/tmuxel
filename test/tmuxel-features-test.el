@@ -190,6 +190,14 @@
         (should (equal (tmuxel-candidate-target
                         (propertize (substring a1) 'multi-category (cons 'tmuxel-window a1)))
                        (tmuxel-test--target "alpha" 0)))
+        ;; Annotated with the same columns as the tree: the full
+        ;; command line needs the extras the item carries.
+        (tmuxel--call "respawn-pane" "-k" "-t" (tmuxel-test--target "alpha" 0) "sleep 62")
+        (should (tmuxel-test--wait
+                 (lambda ()
+                   (let ((a1 (seq-find (lambda (c) (string-match-p "alpha:0" c))
+                                       (tmuxel-consult--items))))
+                     (string-match-p "sleep 62" (tmuxel-annotate a1))))))
         (tmuxel-consult--open a1)
         ;; Open windows are buffers already: they leave the source.
         (should (= (length (tmuxel-consult--items)) 3))))

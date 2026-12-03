@@ -68,13 +68,17 @@
 
 ;;;; Candidates
 
+(defun tmuxel--window-title-suffix (w)
+  "Return \\=`: \"TITLE\"' for single-pane window W with a title, else \"\"."
+  (let ((title (tmuxel--title (tmuxel-window-title w) (tmuxel-window-host w))))
+    (if (and (eql (tmuxel-window-panes w) 1) (not (string-empty-p title)))
+        (format ": \"%s\"" title)
+      "")))
+
 (defun tmuxel--window-label (w)
   "Return choose-tree's label of window W: name, flags, single-pane title."
-  (let ((title (tmuxel--title (tmuxel-window-title w) (tmuxel-window-host w))))
-    (concat (tmuxel-window-name w) (tmuxel-window-flags w)
-            (if (and (eql (tmuxel-window-panes w) 1) (not (string-empty-p title)))
-                (format ": \"%s\"" title)
-              ""))))
+  (concat (tmuxel-window-name w) (tmuxel-window-flags w)
+          (tmuxel--window-title-suffix w)))
 
 (defun tmuxel--candidate (visible category target record display group)
   "Make a candidate.
@@ -131,8 +135,11 @@ summary instead."
            do
            (when (memq 'window kinds)
              (push (tmuxel--candidate
-                    (format "%s:%d %s" sname (tmuxel-window-index w)
-                            (tmuxel-window-name w))
+                    ;; The title is part of what is matched, and of
+                    ;; what sources without the tree row (consult-buffer)
+                    ;; show.
+                    (format "%s:%d %s%s" sname (tmuxel-window-index w)
+                            (tmuxel-window-name w) (tmuxel--window-title-suffix w))
                     'tmuxel-window (tmuxel-window-target w) w
                     (format "%s%d: %s" branch (tmuxel-window-index w)
                             (tmuxel--window-label w))
@@ -143,8 +150,12 @@ summary instead."
               for (p . pmore) on (tmuxel-snapshot-window-panes
                                   snap sid (tmuxel-window-id w))
               do (push (tmuxel--candidate
-                        (format "%s:%d.%d %s" sname (tmuxel-window-index w)
-                                (tmuxel-pane-index p) (tmuxel-pane-command p))
+                        (let ((title (tmuxel--title (tmuxel-pane-title p)
+                                                    (tmuxel-pane-host p))))
+                          (format "%s:%d.%d %s%s" sname (tmuxel-window-index w)
+                                  (tmuxel-pane-index p) (tmuxel-pane-command p)
+                                  (if (string-empty-p title) ""
+                                    (format ": \"%s\"" title))))
                         'tmuxel-pane (tmuxel-pane-target p) p
                         (format "%s%s%d: %s%s" stem (if pmore branch-mid branch-end)
                                 (tmuxel-pane-index p) (tmuxel-pane-command p)

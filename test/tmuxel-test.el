@@ -180,6 +180,12 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
            (visible (mapcar #'substring-no-properties cands)))
       ;; Windows only; each session is a section whose heading sums it up.
       (should (equal visible '("zeta:0 z1" "alpha:0 a1" "alpha:1 a2" "alpha:2 a3")))
+      ;; A single pane's title is in the matched string, as in the row.
+      (tmuxel--call "select-pane" "-t" (tmuxel-test--target "alpha" 1) "-T" "deploy logs")
+      (let ((a2 (nth 2 (tmuxel-candidates (tmuxel-snapshot)))))
+        (should (equal (substring-no-properties a2) "alpha:1 a2: \"deploy logs\""))
+        (let ((completion-styles '(substring)))
+          (should (completion-all-completions "deploy" (list a2) nil 6))))
       (should (string-match-p "\\`alpha  3 windows  [^ ]"
                               (tmuxel--group (nth 1 cands) nil)))
       (let ((a2 (nth 2 cands)))

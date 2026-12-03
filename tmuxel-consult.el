@@ -35,13 +35,19 @@
 (require 'tmuxel-read)
 
 (defun tmuxel-consult--items ()
-  "Return the tmux windows not open in Emacs, as candidates."
+  "Return the tmux windows not open in Emacs, as candidates.
+Each carries the prompt's extras, so its annotation has the same
+columns as in `tmuxel-switch'."
   (when (tmuxel-available-p)
-    (seq-remove (lambda (cand)
-                  (let ((w (get-text-property 0 'tmuxel cand)))
-                    (tmuxel-buffer-for (tmuxel-window-session-id w)
-                                       (tmuxel-window-id w))))
-                (tmuxel-candidates (tmuxel-snapshot) '(window)))))
+    (let ((extras (tmuxel--extras-for-prompt)))
+      (mapcar (lambda (cand)
+                (put-text-property 0 (length cand) 'tmuxel-extras extras cand)
+                cand)
+              (seq-remove (lambda (cand)
+                            (let ((w (get-text-property 0 'tmuxel cand)))
+                              (tmuxel-buffer-for (tmuxel-window-session-id w)
+                                                 (tmuxel-window-id w))))
+                          (tmuxel-candidates (tmuxel-snapshot) '(window)))))))
 
 (defun tmuxel-consult--open (cand)
   "Open the tmux window of candidate CAND."

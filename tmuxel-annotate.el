@@ -409,15 +409,22 @@ shows instead as its tooltip: picking the row brings it back home."
       (when-let* ((mc (get-text-property 0 'multi-category cand)))
         (get-text-property 0 'tmuxel (cdr mc)))))
 
+(defun tmuxel--annotate (cand marginalia)
+  "Annotate CAND, through Marginalia's helpers when MARGINALIA is non-nil.
+Outside `tmuxel-read', such as in a `consult-buffer' source, the
+prompt's extras (full command lines) come from CAND itself."
+  (when-let* ((record (tmuxel--record-of cand)))
+    (let ((tmuxel--extras (or tmuxel--extras
+                              (get-text-property 0 'tmuxel-extras cand))))
+      (tmuxel--render (tmuxel--fields record) marginalia))))
+
 (defun tmuxel-annotate (cand)
   "Builtin annotation function: annotate CAND."
-  (when-let* ((record (tmuxel--record-of cand)))
-    (tmuxel--render (tmuxel--fields record) nil)))
+  (tmuxel--annotate cand nil))
 
 (defun tmuxel-marginalia-annotate (cand)
   "Marginalia annotator for tmuxel categories: annotate CAND."
-  (when-let* ((record (tmuxel--record-of cand)))
-    (tmuxel--render (tmuxel--fields record) t)))
+  (tmuxel--annotate cand t))
 
 ;;;; Marginalia registration
 
