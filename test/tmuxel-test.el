@@ -818,7 +818,13 @@ The defaults come last: of repeated keywords the first one counts."
           (let ((side (split-window)))
             (with-current-buffer buf (tmuxel-sidebar-mode))
             (set-window-buffer side buf)
-            (tmuxel-sidebar--redraw (tmuxel-snapshot))
+            ;; Until the tree settles: the test shells may still be starting
+            ;; (a pane's command reads sh, then bash).
+            (let ((tick -1) (n 0))
+              (while (and (< n 50) (/= tick (buffer-modified-tick buf)))
+                (setq tick (buffer-modified-tick buf) n (1+ n))
+                (sleep-for 0.1)
+                (tmuxel-sidebar--redraw (tmuxel-snapshot))))
             ;; The cursor on window a2's row, a few columns in.
             (with-current-buffer buf
               (goto-char (tmuxel-sidebar--find a2))
