@@ -41,6 +41,7 @@
 (require 'tmuxel-annotate)
 
 (defvar consult--narrow)
+(defvar completion-lazy-hilit)          ; Emacs 30+
 (declare-function consult--read "consult" (table &rest options))
 (declare-function consult--buffer-preview "consult" ())
 (declare-function consult--lookup-member "consult" (selected candidates &rest _))
