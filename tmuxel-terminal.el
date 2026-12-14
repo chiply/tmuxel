@@ -210,6 +210,11 @@ has no pid or tty; ghostel records the child's pid in `ghostel--pid'."
           (rename-buffer name t))
         (setq tmuxel--managed-name (buffer-name))))))
 
+(defvar-local tmuxel--agent nil
+  "Most urgent agent state on this buffer's home window, or nil.
+See `tmuxel-agent-option'.")
+(put 'tmuxel--agent 'permanent-local t)
+
 (defun tmuxel--describe-window (window)
   "Return \"session:index name\" for WINDOW record."
   (format "%s:%s %s" (tmuxel-window-session-name window)
@@ -217,11 +222,16 @@ has no pid or tty; ghostel records the child's pid in `ghostel--pid'."
 
 ;;;; Minor mode and lighter
 
+(declare-function tmuxel-agent-propertize "tmuxel-agent" (state))
+
 (defun tmuxel--lighter ()
   "Return the mode-line lighter of a tmuxel buffer."
-  (if tmuxel--drift
-      (concat " tmux→" (propertize tmuxel--drift 'face 'tmuxel-drift))
-    " tmux"))
+  (concat
+   (if tmuxel--drift
+       (concat " tmux→" (propertize tmuxel--drift 'face 'tmuxel-drift))
+     " tmux")
+   (when (and tmuxel--agent (fboundp 'tmuxel-agent-propertize))
+     (concat " " (tmuxel-agent-propertize tmuxel--agent)))))
 
 (define-minor-mode tmuxel-buffer-mode
   "Minor mode of terminal buffers attached to a tmux window by tmuxel."

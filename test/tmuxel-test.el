@@ -513,6 +513,346 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
         (should (eq (get-text-property 0 'face (tmuxel--window-state w))
                     'tmuxel-annotation-alert))))))
 
+;;;; Agent state
+
+(ert-deftest tmuxel-test-agent-urgency ()
+  (should (equal (tmuxel-agent-most-urgent '("idle" "working" "done")) "done"))
+  (should (equal (tmuxel-agent-most-urgent '("working" "blocked")) "blocked"))
+  (should (equal (tmuxel-agent-most-urgent '("mystery" "idle")) "idle"))
+  (should-not (tmuxel-agent-most-urgent nil))
+  (should (eq (cdr (tmuxel-agent-word "blocked")) 'tmuxel-agent-blocked))
+  (should (eq (cdr (tmuxel-agent-word "mystery")) 'tmuxel-agent-working))
+  (should-not (tmuxel-agent-word nil)))
+
+(defun tmuxel-test--set-agent (target state)
+  "Publish agent STATE on TARGET's active pane, as a hook would."
+  (tmuxel-test--tmux "set-option" "-p" "-t" target tmuxel-agent-option state))
+
+(defun tmuxel-test--agent-of (target)
+  "Return the agent state published on TARGET's active pane."
+  (tmuxel-test--tmux "show-options" "-pqv" "-t" target tmuxel-agent-option))
+
+(ert-deftest tmuxel-test-agent-snapshot ()
+  (tmuxel-test--with-server
+    (let* ((a1 (tmuxel-test--target "alpha" 0))
+           (a2 (tmuxel-test--target "alpha" 1))
+           (window (lambda (target)
+                     (seq-find (lambda (w) (equal (tmuxel-window-target w) target))
+                               (tmuxel-snapshot-windows (tmuxel-snapshot))))))
+      (should-not (tmuxel-window-agents (funcall window a1)))
+      ;; Two agents in a1, the busy one in the inactive pane: the window
+      ;; still shows the one that wants you.
+      (tmuxel-test--set-agent a1 "working")
+      (tmuxel--call "split-window" "-d" "-t" a1)
+      (let ((other (car (seq-remove #'tmuxel-pane-active
+                                    (tmuxel-snapshot-window-panes
+                                     (tmuxel-snapshot) (car (split-string a1 ":"))
+                                     (cadr (split-string a1 ":")))))))
+        (tmuxel-test--tmux "set-option" "-p" "-t" (tmuxel-pane-id other)
+                           tmuxel-agent-option "blocked"))
+      (should (equal (sort (copy-sequence (tmuxel-window-agents (funcall window a1)))
+                           #'string<)
+                     '("blocked" "working")))
+      (should (equal (tmuxel-agent-window-state (funcall window a1)) "blocked"))
+      (should (equal (substring-no-properties (tmuxel--window-state (funcall window a1)))
+                     "blocked"))
+      ;; Panes carry their own state; a pane without one has none.
+      (should (equal (sort (delq nil (mapcar #'tmuxel-pane-agent
+                                             (tmuxel-snapshot-panes (tmuxel-snapshot))))
+                           #'string<)
+                     '("blocked" "working")))
+      ;; A window linked into a second session counts once.
+      (tmuxel-test--set-agent a2 "done")
+      (tmuxel-test--tmux "link-window" "-s" a2 "-t" "=zeta:")
+      (should (equal (tmuxel-agent--count (tmuxel-snapshot))
+                     '(("blocked" . 1) ("done" . 1) ("working" . 1))))
+      (let ((tmuxel-agent-counts (tmuxel-agent--count (tmuxel-snapshot))))
+        (should (equal (substring-no-properties (tmuxel-agent-summary))
+                       "1 blocked 1 done 1 working"))))))
+
+(ert-deftest tmuxel-test-agent-buffer ()
+  (tmuxel-test--with-server
+    (tmuxel-agent--setup)
+    (unwind-protect
+        (let* ((tmuxel-monitor t)
+               (a2 (tmuxel-test--target "alpha" 1))
+               (buf (tmuxel-open a2)))
+          (tmuxel-test--client-of buf)
+          (should (tmuxel-test--wait (lambda () (process-live-p tmuxel--monitor))))
+          ;; A state change arrives through the subscription alone.
+          (tmuxel-test--set-agent a2 "working")
+          (should (tmuxel-test--wait
+                   (lambda () (equal (buffer-local-value 'tmuxel--agent buf) "working"))))
+          (should (string-match-p "working" (with-current-buffer buf (tmuxel--lighter))))
+          ;; Finished while you look elsewhere: stays done.
+          (switch-to-buffer (get-buffer-create "*tmuxel-test-elsewhere*"))
+          (tmuxel-test--set-agent a2 "done")
+          (should (tmuxel-test--wait
+                   (lambda () (equal (buffer-local-value 'tmuxel--agent buf) "done"))))
+          (should (equal (tmuxel-test--agent-of a2) "done"))
+          ;; `tmuxel-agent-next' goes to it; selecting it marks it seen.
+          (tmuxel-agent-next)
+          (should (eq (window-buffer (selected-window)) buf))
+          (tmuxel-agent--on-selection)
+          (should (equal (tmuxel-test--agent-of a2) "idle"))
+          (should (equal (buffer-local-value 'tmuxel--agent buf) "idle"))
+          ;; Blocked comes before done, and the window on show is skipped.
+          (let ((a3 (tmuxel-test--target "alpha" 2)))
+            (tmuxel-test--set-agent a3 "done")
+            (tmuxel-test--set-agent (tmuxel-test--target "zeta" 0) "blocked")
+            (tmuxel-agent-next)
+            (should (equal (cdr (buffer-local-value 'tmuxel--home
+                                                    (window-buffer (selected-window))))
+                           (tmuxel-test--window-id "zeta" 0)))
+            (tmuxel-agent-next)
+            (should (equal (cdr (buffer-local-value 'tmuxel--home
+                                                    (window-buffer (selected-window))))
+                           (tmuxel-test--window-id "alpha" 2)))))
+      (tmuxel-agent--teardown)
+      (when (get-buffer "*tmuxel-test-elsewhere*")
+        (kill-buffer "*tmuxel-test-elsewhere*")))))
+
+;;;; Sidebar
+
+(defun tmuxel-test--pane-of (target)
+  "Return the id of TARGET's active pane."
+  (tmuxel-test--tmux "display-message" "-p" "-t" target "#{pane_id}"))
+
+(ert-deftest tmuxel-test-sidebar-probe ()
+  (should (= (tmuxel-sidebar--etime "05:03") 303))
+  (should (= (tmuxel-sidebar--etime "02:00:01") 7201))
+  (should (= (tmuxel-sidebar--etime "3-00:00:10") 259210))
+  (let* ((probe (tmuxel-sidebar--parse-probe
+                 (concat "  100   100   100    01:00 ttys001 -zsh\n"
+                         "  200   200   200    05:00 ttys002 node /usr/bin/vite --port 5173\n"
+                         "  201   200   200    04:59 ttys002 esbuild --service\n"
+                         "  300   300     0 1-00:00:00 ??   /sbin/launchd\n"
+                         "@@lsof@@\n"
+                         "p201\nf10\nn*:24678\n"
+                         "p200\nf12\nn127.0.0.1:5173\nf13\nn[::1]:5173\n"
+                         "p300\nf3\nn*:22\n")))
+         (fg (plist-get probe :fg))
+         (ports (plist-get probe :ports)))
+    (should (equal (gethash "ttys001" fg) '("-zsh" . 60)))
+    ;; The group leader names the foreground job, not its children.
+    (should (equal (gethash "ttys002" fg) '("node /usr/bin/vite --port 5173" . 300)))
+    ;; Ports are joined to a tty through their process, each port once;
+    ;; daemons without a tty are left out.
+    (should (equal (gethash "ttys002" ports) '(":24678" ":5173")))
+    (should-not (gethash "??" ports))))
+
+(defun tmuxel-test--pane (&rest props)
+  "Return a pane record on ttys009 with PROPS.
+The defaults come last: of repeated keywords the first one counts."
+  (apply #'tmuxel--make-pane
+         (append props '(:id "%9" :index 0 :tty "/dev/ttys009"
+                         :path "/tmp" :command "zsh"))))
+
+(ert-deftest tmuxel-test-sidebar-pane-status ()
+  (let* ((now (truncate (float-time)))
+         (probe (lambda (args secs &optional ports)
+                  (let ((fg (make-hash-table :test #'equal))
+                        (pt (make-hash-table :test #'equal)))
+                    (when args (puthash "ttys009" (cons args secs) fg))
+                    (when ports (puthash "ttys009" ports pt))
+                    (list :fg fg :ports pt))))
+         (status (lambda (pane &optional probe)
+                   (let ((tmuxel-sidebar--probe probe))
+                     (car (tmuxel-sidebar-pane-status pane))))))
+    ;; Most urgent first: the agent beats everything.
+    (should (eq (funcall status (tmuxel-test--pane :agent "blocked" :cmd-state "failed"))
+                'blocked))
+    (should (eq (funcall status (tmuxel-test--pane :dead t :dead-status 2)) 'failed))
+    (should (eq (funcall status (tmuxel-test--pane :dead t :dead-status 0)) 'ok))
+    ;; A listening process makes it serving, even behind the shell.
+    (let ((st (let ((tmuxel-sidebar--probe (funcall probe "zsh" 10 '(":8080"))))
+                (tmuxel-sidebar-pane-status
+                 (tmuxel-test--pane :cmd "python -m http.server 8080 &" :cmd-state "ok")))))
+      (should (equal st '(serving "python -m http.server 8080 &" ":8080"))))
+    (let ((st (let ((tmuxel-sidebar--probe (funcall probe "node vite" 300 '(":5173"))))
+                (tmuxel-sidebar-pane-status (tmuxel-test--pane :command "node")))))
+      (should (equal st '(serving "node vite" ":5173 · 5m"))))
+    ;; A foreground command: running, timed by the shell hook when it
+    ;; published one, else by ps.
+    (let ((st (let ((tmuxel-sidebar--probe (funcall probe "make test" 30)))
+                (tmuxel-sidebar-pane-status
+                 (tmuxel-test--pane :command "make" :cmd "make test" :cmd-state "running"
+                                    :cmd-started (- now 600))))))
+      (should (equal st '(running "make test" "10m"))))
+    (should (equal (let ((tmuxel-sidebar--probe nil))
+                     (tmuxel-sidebar-pane-status (tmuxel-test--pane :command "htop")))
+                   '(running "htop" "")))
+    ;; At the prompt: the last command's result, else idle.
+    (should (equal (let ((tmuxel-sidebar--probe (funcall probe "-zsh" 9)))
+                     (tmuxel-sidebar-pane-status
+                      (tmuxel-test--pane :cmd "make test" :cmd-state "failed" :cmd-status 2
+                                         :cmd-finished (- now 120))))
+                   '(failed "make test" "exit 2 · 2m")))
+    (should (eq (funcall status (tmuxel-test--pane :cmd "ls" :cmd-state "ok")) 'ok))
+    (should (equal (funcall status (tmuxel-test--pane)) 'idle))
+    ;; A coding agent without the hook: an agent, whatever ports it holds.
+    (let ((st (let ((tmuxel-sidebar--probe
+                     (funcall probe "/opt/bin/claude.exe --resume" 7200 '(":49486"))))
+                (tmuxel-sidebar-pane-status
+                 (tmuxel-test--pane :command "claude.exe" :title "✳ Fix the parser"
+                                    :host "box")))))
+      (should (equal st '(agent "✳ Fix the parser" "claude · 2h")))
+      ;; ...and is listed with the agents, its state unknown.
+      (let* ((tmuxel-sidebar--probe (funcall probe "claude --resume" 7200))
+             (pane (tmuxel-test--pane :command "claude.exe" :title "✳ Fix the parser"
+                                      :host "box" :session-id "$0" :session-name "s"
+                                      :window-id "@1" :window-index 1 :window-name "w"))
+             (snap (tmuxel--make-snapshot
+                    :sessions (list (tmuxel--make-session :id "$0" :name "s"))
+                    :panes (list pane)))
+             (tmuxel-agent-counts nil))
+        (should (equal (mapcar (lambda (n) (tmuxel-pane-id (car n)))
+                               (tmuxel-sidebar-agents snap))
+                       '("%9")))
+        (with-temp-buffer
+          (tmuxel-sidebar--insert-agent (car (tmuxel-sidebar-agents snap)) 0 nil)
+          (should (string-match-p "^ ◇ ✳ Fix the parser +s:1\n   state unknown · claude · 2h\n\\'"
+                                  (buffer-substring-no-properties (point-min) (point-max)))))))
+    ;; Window and session roll-ups.
+    (should (eq (tmuxel-sidebar--most-urgent '(idle serving failed running)) 'failed))
+    (should (eq (tmuxel-sidebar--most-urgent '(idle done working)) 'done))
+    (should (eq (tmuxel-sidebar--most-urgent nil) 'idle))))
+
+(ert-deftest tmuxel-test-sidebar ()
+  (tmuxel-test--with-server
+    (let* ((a1 (tmuxel-test--target "alpha" 0))
+           (a2 (tmuxel-test--target "alpha" 1))
+           (z1 (tmuxel-test--target "zeta" 0))
+           (parent (tmuxel-test--pane-of a1))
+           (child (tmuxel-test--pane-of a2))
+           (tmuxel-sidebar--probe nil)
+           (tmuxel-sidebar--folded (make-hash-table :test #'equal)))
+      ;; a1 runs an agent that opened a2's agent; z1 runs one of its own.
+      (tmuxel-test--tmux "set-option" "-p" "-t" parent tmuxel-agent-option "working")
+      (tmuxel-test--tmux "set-option" "-p" "-t" parent tmuxel-agent-name-option "claude")
+      (tmuxel-test--tmux "set-option" "-p" "-t" parent tmuxel-agent-time-option
+                         (number-to-string (- (truncate (float-time)) 120)))
+      (tmuxel-test--tmux "set-option" "-p" "-t" child tmuxel-agent-option "blocked")
+      (tmuxel-test--tmux "set-option" "-p" "-t" child "@spawned_by" parent)
+      (tmuxel-test--tmux "set-option" "-p" "-t" child "@spawned_name" "reviewer")
+      (tmuxel-test--set-agent z1 "done")
+      ;; a3 gets a second pane running a long command.
+      (let ((pane (tmuxel-test--tmux "split-window" "-d" "-P" "-F" "#{pane_id}"
+                                     "-t" (tmuxel-test--target "alpha" 2) "sleep 300")))
+        ;; It starts through sh -c, a shell, for a moment.
+        (should (tmuxel-test--wait
+                 (lambda () (equal (tmuxel-test--tmux "display-message" "-p" "-t" pane
+                                                      "#{pane_current_command}")
+                                   "sleep")))))
+      (let* ((snap (tmuxel-snapshot))
+             (tree (tmuxel-sidebar-agents snap)))
+        ;; Session order (zeta $0 first), the child nested under its parent.
+        (should (equal (mapcar (lambda (n) (tmuxel-pane-agent (car n))) tree)
+                       '("done" "working")))
+        (should (equal (mapcar (lambda (n) (tmuxel-pane-id (car n)))
+                               (cdr (nth 1 tree)))
+                       (list child)))
+        (with-temp-buffer
+          (let ((tmuxel-agent-counts (tmuxel-agent--count snap)))
+            (tmuxel-sidebar--render snap))
+          (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+            (should (string-match-p "^ agents +1 blocked 1 done 1 working$" text))
+            (should (string-match-p "^ ✓ z1 +zeta:0$" text))
+            (should (string-match-p "^ ● a1 +alpha:0$" text))
+            (should (string-match-p "^   working · claude · 2m$" text))
+            (should (string-match-p "^   ↳ ◆ reviewer +alpha:1$" text))
+            (should (string-match-p "^ tmux +2 sessions$" text))
+            ;; Sessions roll up their most urgent window.
+            (should (string-match-p "^ ▾ ✓ zeta +1 window$" text))
+            (should (string-match-p "^ ▾ ◆ alpha +3 windows$" text))
+            ;; One-pane windows are one row; the agent's state is theirs.
+            (should (string-match-p "^     0 ✓ z1 +z1 · done$" text))
+            (should (string-match-p "^     1 ◆ a2 +reviewer · blocked$" text))
+            ;; A window with panes folds out into them.
+            (should (string-match-p "^   ▾ 2 ● a3 +2 panes$" text))
+            ;; Without the probe, the command is tmux's pane_current_command.
+            (should (string-match-p "^       1 ● sleep$" text)))
+          ;; Rows: agents first, then sessions, windows and panes.
+          (let ((targets (mapcar (lambda (pos) (get-text-property pos 'tmuxel-target))
+                                 (tmuxel-sidebar--row-starts))))
+            (should (equal (seq-take targets 3) (list (tmuxel-test--pane-of z1) parent child)))
+            (should (member (tmuxel-test--session-id "alpha") targets))
+            (should (member a2 targets)))
+          ;; n/p walk rows; TAB on a pane folds its window.
+          (goto-char (point-min))
+          (tmuxel-sidebar--move 1)
+          (should (equal (get-text-property (point) 'tmuxel-target) (tmuxel-test--pane-of z1)))
+          (let ((tmuxel-sidebar--snap snap)
+                (a3-wid (tmuxel-test--window-id "alpha" 2)))
+            (goto-char (point-min))
+            (re-search-forward "● sleep$")
+            (should (equal (tmuxel-sidebar--fold-id) a3-wid))
+            (puthash a3-wid t tmuxel-sidebar--folded)
+            (erase-buffer)
+            (tmuxel-sidebar--render snap)
+            (should (string-match-p "^   ▸ 2 ● a3 +2 panes$" (buffer-string)))
+            (should-not (string-match-p "● sleep$" (buffer-string)))
+            ;; Folding a session hides its windows.
+            (puthash (tmuxel-test--session-id "alpha") t tmuxel-sidebar--folded)
+            (erase-buffer)
+            (tmuxel-sidebar--render snap)
+            (should (string-match-p "^ ▸ ◆ alpha" (buffer-string)))
+            (should-not (string-match-p "^     1 ◆ a2" (buffer-string)))
+            (clrhash tmuxel-sidebar--folded)
+            (erase-buffer)
+            (tmuxel-sidebar--render snap))
+          ;; RET on an agent opens its window, with its pane selected.
+          (goto-char (tmuxel-sidebar--find parent))
+          (let ((buf (tmuxel-sidebar-open)))
+            (should (equal (buffer-local-value 'tmuxel--home buf)
+                           (cons (tmuxel-test--session-id "alpha")
+                                 (tmuxel-test--window-id "alpha" 0))))))))))
+
+(ert-deftest tmuxel-test-sidebar-redraw ()
+  (tmuxel-test--with-server
+    (let ((a2 (tmuxel-test--target "alpha" 1))
+          (buf (get-buffer-create tmuxel-sidebar-buffer-name))
+          (tmuxel-sidebar--probe nil)
+          (tmuxel-sidebar--folded (make-hash-table :test #'equal)))
+      (unwind-protect
+          (let ((side (split-window)))
+            (with-current-buffer buf (tmuxel-sidebar-mode))
+            (set-window-buffer side buf)
+            (tmuxel-sidebar--redraw (tmuxel-snapshot))
+            ;; The cursor on window a2's row, a few columns in.
+            (with-current-buffer buf
+              (goto-char (tmuxel-sidebar--find a2))
+              (move-to-column 6)
+              (set-window-point side (point)))
+            (let ((line (with-current-buffer buf (line-number-at-pos (window-point side))))
+                  (tick (buffer-modified-tick buf))
+                  (on-a2 (lambda ()
+                           (with-current-buffer buf
+                             (save-excursion
+                               (goto-char (window-point side))
+                               (list (get-text-property (point) 'tmuxel-target)
+                                     (line-number-at-pos) (current-column)))))))
+              ;; Nothing changed: the buffer is left alone.
+              (tmuxel-sidebar--redraw (tmuxel-snapshot))
+              (should (= tick (buffer-modified-tick buf)))
+              ;; An agent appears above ("none" becomes its two lines):
+              ;; the cursor rides along on the same row and column.
+              (tmuxel-test--set-agent (tmuxel-test--target "zeta" 0) "working")
+              (tmuxel-sidebar--redraw (tmuxel-snapshot))
+              (should (equal (funcall on-a2) (list a2 (1+ line) 6)))
+              ;; A new session appears, below: nothing moves.
+              (tmuxel-test--tmux "new-session" "-d" "-s" "beta")
+              (tmuxel-sidebar--redraw (tmuxel-snapshot))
+              (should (string-match-p "^ ▾ . beta" (with-current-buffer buf (buffer-string))))
+              (should (equal (funcall on-a2) (list a2 (1+ line) 6))))
+            ;; On a heading, which belongs to no row: the same line.
+            (with-current-buffer buf (set-window-point side (point-min)))
+            (tmuxel-test--set-agent (tmuxel-test--target "alpha" 0) "blocked")
+            (tmuxel-sidebar--redraw (tmuxel-snapshot))
+            (should (= (window-point side) (point-min)))
+            (delete-window side))
+        (kill-buffer buf)))))
+
 (ert-deftest tmuxel-test-row-highlight ()
   ;; The tree row shown in place of the candidate carries the matches
   ;; of the minibuffer input, and the stored row is left untouched.

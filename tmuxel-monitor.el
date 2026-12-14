@@ -92,12 +92,14 @@ see the server change too (a dashboard redraws from here).")
     "message" "config-error" "paste-buffer-changed" "paste-buffer-deleted")
   "Notifications that never change what tmuxel buffers show.")
 
-;; tmux sends no notification when a pane's title changes, so the
-;; monitor subscribes to every title on the server (tmux 3.2+); a
-;; change arrives as %subscription-changed, at most once a second.
+;; tmux sends no notification when a pane's title or a user option
+;; changes, so the monitor subscribes to every title and agent state on
+;; the server (tmux 3.2+); a change arrives as %subscription-changed,
+;; at most once a second.
 (defconst tmuxel--monitor-subscription
   (concat "tmuxel-titles::"
-          "#{S:#{W:#{P:#{pane_id}=#{pane_title}" tmuxel--sep "}}}")
+          "#{S:#{W:#{P:#{pane_id}=#{pane_title}=#{" tmuxel-agent-option "}"
+          tmuxel--sep "}}}")
   "The `refresh-client -B' subscription that reports title changes.")
 
 ;;;; Quoting and sending

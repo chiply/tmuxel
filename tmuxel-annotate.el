@@ -34,6 +34,7 @@
 (require 'subr-x)
 (require 'tmuxel-tmux)
 (require 'tmuxel-terminal)
+(require 'tmuxel-agent)
 
 (defvar marginalia-annotators)
 (defvar marginalia-separator)
@@ -279,12 +280,14 @@ A detached HEAD shows as its abbreviated commit."
 
 (defun tmuxel--window-state (w)
   "Return what wants attention in window W, then its quieter states.
-Alerts first (bell, a failed exit), then activity and silence, then
-the modes that are easy to forget are on (synchronized panes, copy
-mode, zoom), then whether W was the session's last window."
+The most urgent agent state of its panes first (see `tmuxel-agent'),
+then alerts (bell, a failed exit), activity and silence, then the
+modes that are easy to forget are on (synchronized panes, copy mode,
+zoom), then whether W was the session's last window."
   (tmuxel--words
    (delq nil
-         (list (and (tmuxel-window-bell w) '("bell" . tmuxel-annotation-alert))
+         (list (tmuxel-agent-word (tmuxel-agent-window-state w))
+               (and (tmuxel-window-bell w) '("bell" . tmuxel-annotation-alert))
                (and (tmuxel-window-dead w) (tmuxel--exit-word (tmuxel-window-dead-status w)))
                (and (tmuxel-window-activity-flag w) '("activity" . tmuxel-annotation-flags))
                (and (tmuxel-window-silence w) '("silent" . tmuxel-annotation-flags))
@@ -294,10 +297,11 @@ mode, zoom), then whether W was the session's last window."
                (and (tmuxel-window-last w) '("last" . tmuxel-annotation-state))))))
 
 (defun tmuxel--pane-state (p)
-  "Return the states of pane P: a dead pane's exit, copy mode."
+  "Return the states of pane P: its agent, a dead pane's exit, copy mode."
   (tmuxel--words
    (delq nil
-         (list (and (tmuxel-pane-dead p) (tmuxel--exit-word (tmuxel-pane-dead-status p)))
+         (list (tmuxel-agent-word (tmuxel-pane-agent p))
+               (and (tmuxel-pane-dead p) (tmuxel--exit-word (tmuxel-pane-dead-status p)))
                (and (tmuxel-pane-in-mode p) '("copy mode" . tmuxel-annotation-state))))))
 
 (defun tmuxel--open-field (session-id window-id)

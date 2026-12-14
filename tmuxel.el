@@ -60,6 +60,10 @@
 ;; - `tmuxel-project' opens a project's own session.
 ;; - `tmuxel-list' is a live table of every window.
 ;; - `tmuxel-consult-source' lists windows in `consult-buffer'.
+;; - Coding agents that publish their state on their pane (working,
+;;   blocked, done) show it in the tree and their buffer's lighter;
+;;   `tmuxel-agent-next' jumps to the one that wants you.
+;; - `tmuxel-sidebar' lists sessions and agents in a side window.
 ;;
 ;; Quick start:
 ;;
@@ -73,6 +77,7 @@
 (require 'tmuxel-tmux)
 (require 'tmuxel-terminal)
 (require 'tmuxel-monitor)
+(require 'tmuxel-agent)
 (require 'tmuxel-annotate)
 (require 'tmuxel-read)
 (require 'tmuxel-actions)
@@ -82,6 +87,7 @@
 (require 'tmuxel-paste)
 (require 'tmuxel-project)
 (require 'tmuxel-list)
+(require 'tmuxel-sidebar)
 (require 'tmuxel-consult)
 
 (defun tmuxel--check ()
@@ -145,6 +151,8 @@ With prefix argument ACT, choose an action to run on it instead."
   "Y" #'tmuxel-copy-to-tmux
   "j" #'tmuxel-project
   "l" #'tmuxel-list
+  "n" #'tmuxel-agent-next
+  "b" #'tmuxel-sidebar
   "g" #'tmuxel-reconcile)
 
 ;;;###autoload
@@ -160,9 +168,11 @@ monitor."
       (progn
         (tmuxel--setup-marginalia)
         (tmuxel--setup-embark)
+        (tmuxel-agent--setup)
         (tmuxel-list-rebuild-keymap))
     (tmuxel--teardown-marginalia)
     (tmuxel--teardown-embark)
+    (tmuxel-agent--teardown)
     (tmuxel--monitor-stop)))
 
 (provide 'tmuxel)

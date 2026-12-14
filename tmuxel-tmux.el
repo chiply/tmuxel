@@ -81,18 +81,28 @@ sessions with this prefix from all of its listings."
   "A window as linked into one session.
 COMMAND, PATH, TITLE, TTY, PID, IN-MODE, SYNCED, DEAD and DEAD-STATUS
 describe its active pane.  BELL, ACTIVITY-FLAG and SILENCE are the
-alerts tmux has raised on it; LAST marks the session's previous window."
+alerts tmux has raised on it; LAST marks the session's previous window.
+AGENTS lists the agent states published on its panes (see
+`tmuxel-agent-option'), one string per pane that has one."
   session-id session-name id index name flags panes active
   activity layout width height command path title host
   bell activity-flag silence zoomed last in-mode synced dead dead-status
-  tty pid)
+  tty pid agents)
 
 (cl-defstruct (tmuxel-pane (:constructor tmuxel--make-pane)
                            (:copier nil))
-  "A pane of a window as linked into one session."
+  "A pane of a window as linked into one session.
+AGENT is the agent state published on it, or nil; AGENT-NAME names the
+agent (claude, codex...) and AGENT-AT is when the state last changed.
+SPAWNED-BY is the pane id of the agent that opened this pane, and
+SPAWNED-NAME the name it gave it.  CMD-STATE (running, ok or failed),
+CMD, CMD-STATUS, CMD-STARTED and CMD-FINISHED describe the shell's
+current or last command, when a shell hook publishes them (see
+`tmuxel-command-options')."
   session-id session-name window-id window-index window-name
   id index command path title pid active width height host dead
-  dead-status in-mode tty)
+  dead-status in-mode tty agent agent-name agent-at spawned-by spawned-name
+  cmd-state cmd cmd-status cmd-started cmd-finished)
 
 (cl-defstruct (tmuxel-client (:constructor tmuxel--make-client)
                              (:copier nil))
@@ -112,6 +122,25 @@ link, helpers included."
 (defconst tmuxel--sep "\x1f"
   "Field separator inside list formats (ASCII unit separator).")
 
+(defconst tmuxel-agent-option "@agent_state"
+  "The pane user option a coding agent publishes its state in.
+A hook of the agent sets it to working, blocked, done or idle with
+`tmux set -p -t $TMUX_PANE @agent_state STATE'; tmuxel reads it and
+marks done as idle once you look at the window.")
+
+(defconst tmuxel-agent-name-option "@agent_name"
+  "The pane user option naming the agent, such as claude or codex.")
+
+(defconst tmuxel-agent-time-option "@agent_state_at"
+  "The pane user option holding when the agent state last changed.")
+
+(defconst tmuxel-command-options
+  '("@cmd_state" "@cmd" "@cmd_status" "@cmd_started" "@cmd_finished")
+  "Pane user options a shell hook sets around each command.
+@cmd_state is running, ok or failed; @cmd the command line; @cmd_status
+its exit status; @cmd_started and @cmd_finished epoch seconds.  A zsh
+hook: preexec sets running, precmd sets ok or failed.")
+
 (defun tmuxel--format (tag &rest fields)
   "Return a tmux -F format: TAG then FIELDS, all separated by `tmuxel--sep'."
   (mapconcat #'identity (cons tag (mapcar (lambda (f) (format "#{%s}" f)) fields))
@@ -122,18 +151,23 @@ link, helpers included."
     session_group session_grouped session_created session_activity))
 
 (defconst tmuxel--window-fields
-  '(session_id session_name window_id window_index window_name window_flags
+  `(session_id session_name window_id window_index window_name window_flags
     window_panes window_active window_activity window_layout window_width
     window_height pane_current_command pane_current_path pane_title host_short
     window_bell_flag window_activity_flag window_silence_flag
     window_zoomed_flag window_last_flag pane_in_mode pane_synchronized
-    pane_dead pane_dead_status pane_tty pane_pid))
+    pane_dead pane_dead_status pane_tty pane_pid
+    ;; Every pane's agent state, space separated: the window's own
+    ;; option would only be its active pane's.
+    ,(concat "P:#{" tmuxel-agent-option "} ")))
 
 (defconst tmuxel--pane-fields
-  '(session_id session_name window_id window_index window_name pane_id
+  `(session_id session_name window_id window_index window_name pane_id
     pane_index pane_current_command pane_current_path pane_title pane_pid
     pane_active pane_width pane_height host_short pane_dead pane_dead_status
-    pane_in_mode pane_tty))
+    pane_in_mode pane_tty ,tmuxel-agent-option ,tmuxel-agent-name-option
+    ,tmuxel-agent-time-option @spawned_by @spawned_name
+    ,@tmuxel-command-options))
 
 (defconst tmuxel--client-fields
   '(client_name client_tty session_id session_name window_id client_flags
@@ -227,7 +261,7 @@ Signal `tmuxel-error' with tmux's message on failure."
       :created (tmuxel--int created) :activity (tmuxel--int activity)))
     (`("W" ,sid ,sname ,id ,index ,name ,flags ,panes ,active ,activity
        ,layout ,width ,height ,command ,path ,title ,host ,bell ,act ,silence
-       ,zoomed ,last ,in-mode ,synced ,dead ,dead-status ,tty ,pid)
+       ,zoomed ,last ,in-mode ,synced ,dead ,dead-status ,tty ,pid ,agents)
      (tmuxel--make-window
       :session-id sid :session-name sname :id id :index (tmuxel--int index)
       :name name :flags flags :panes (tmuxel--int panes)
@@ -238,9 +272,12 @@ Signal `tmuxel-error' with tmux's message on failure."
       :silence (tmuxel--flag silence) :zoomed (tmuxel--flag zoomed)
       :last (tmuxel--flag last) :in-mode (tmuxel--flag in-mode)
       :synced (tmuxel--flag synced) :dead (tmuxel--flag dead)
-      :dead-status (tmuxel--int dead-status) :tty tty :pid (tmuxel--int pid)))
+      :dead-status (tmuxel--int dead-status) :tty tty :pid (tmuxel--int pid)
+      :agents (split-string agents " " t)))
     (`("P" ,sid ,sname ,wid ,windex ,wname ,id ,index ,command ,path ,title
-       ,pid ,active ,width ,height ,host ,dead ,dead-status ,in-mode ,tty)
+       ,pid ,active ,width ,height ,host ,dead ,dead-status ,in-mode ,tty ,agent
+       ,agent-name ,agent-at ,spawned-by ,spawned-name
+       ,cmd-state ,cmd ,cmd-status ,cmd-started ,cmd-finished)
      (tmuxel--make-pane
       :session-id sid :session-name sname :window-id wid
       :window-index (tmuxel--int windex) :window-name wname :id id
@@ -248,7 +285,17 @@ Signal `tmuxel-error' with tmux's message on failure."
       :pid (tmuxel--int pid) :active (tmuxel--flag active)
       :width (tmuxel--int width) :height (tmuxel--int height) :host host
       :dead (tmuxel--flag dead) :dead-status (tmuxel--int dead-status)
-      :in-mode (tmuxel--flag in-mode) :tty tty))
+      :in-mode (tmuxel--flag in-mode) :tty tty
+      :agent (and (not (string-empty-p agent)) agent)
+      :agent-name (and (not (string-empty-p agent-name)) agent-name)
+      :agent-at (tmuxel--int agent-at)
+      :spawned-by (and (not (string-empty-p spawned-by)) spawned-by)
+      :spawned-name (and (not (string-empty-p spawned-name)) spawned-name)
+      :cmd-state (and (not (string-empty-p cmd-state)) cmd-state)
+      :cmd (and (not (string-empty-p cmd)) cmd)
+      :cmd-status (tmuxel--int cmd-status)
+      :cmd-started (tmuxel--int cmd-started)
+      :cmd-finished (tmuxel--int cmd-finished)))
     (`("C" ,name ,tty ,sid ,sname ,wid ,flags ,pid)
      (tmuxel--make-client :name name :tty tty :session-id sid
                           :session-name sname :window-id wid :flags flags
