@@ -35,7 +35,10 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
          (tmuxel-confirm-destructive nil)
          (tmuxel-sort-order 'index)
          (tmuxel-reconcile-delay 0.05)
-         (process-environment (append '("TMUX" "TMUX_PANE") process-environment)))
+         ;; A plain shell: the user's startup files would run commands in
+         ;; every pane (and set pane options) while a test looks at them.
+         (process-environment (append '("TMUX" "TMUX_PANE" "SHELL=/bin/sh" "ENV")
+                                      process-environment)))
      (ignore-errors (tmuxel--call "kill-server"))
      (unwind-protect
          (progn
@@ -818,8 +821,7 @@ The defaults come last: of repeated keywords the first one counts."
           (let ((side (split-window)))
             (with-current-buffer buf (tmuxel-sidebar-mode))
             (set-window-buffer side buf)
-            ;; Until the tree settles: the test shells may still be starting
-            ;; (a pane's command reads sh, then bash).
+            ;; Until the tree settles: a new pane runs sh -c, then its shell.
             (let ((tick -1) (n 0))
               (while (and (< n 50) (/= tick (buffer-modified-tick buf)))
                 (setq tick (buffer-modified-tick buf) n (1+ n))
