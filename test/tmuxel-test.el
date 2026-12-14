@@ -37,6 +37,7 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
          (tmuxel-reconcile-delay 0.05)
          ;; A plain shell: the user's startup files would run commands in
          ;; every pane (and set pane options) while a test looks at them.
+         ;; dash (Linux's sh) does not exec a lone command: tests say exec.
          (process-environment (append '("TMUX" "TMUX_PANE" "SHELL=/bin/sh" "ENV")
                                       process-environment)))
      (ignore-errors (tmuxel--call "kill-server"))
@@ -741,7 +742,7 @@ The defaults come last: of repeated keywords the first one counts."
       (tmuxel-test--set-agent z1 "done")
       ;; a3 gets a second pane running a long command.
       (let ((pane (tmuxel-test--tmux "split-window" "-d" "-P" "-F" "#{pane_id}"
-                                     "-t" (tmuxel-test--target "alpha" 2) "sleep 300")))
+                                     "-t" (tmuxel-test--target "alpha" 2) "exec sleep 300")))
         ;; It starts through sh -c, a shell, for a moment.
         (should (tmuxel-test--wait
                  (lambda () (equal (tmuxel-test--tmux "display-message" "-p" "-t" pane
@@ -878,7 +879,7 @@ The defaults come last: of repeated keywords the first one counts."
 (ert-deftest tmuxel-test-full-command ()
   (tmuxel-test--with-server
     (let ((a2 (tmuxel-test--target "alpha" 1)))
-      (tmuxel--call "respawn-pane" "-k" "-t" a2 "sleep 61")
+      (tmuxel--call "respawn-pane" "-k" "-t" a2 "exec sleep 61")
       ;; Until it execs, the respawned child still carries the server's
       ;; argv, so wait for ps to show the new command.
       (should (tmuxel-test--wait
