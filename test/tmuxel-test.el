@@ -843,6 +843,65 @@ The defaults come last: of repeated keywords the first one counts."
                            (cons (tmuxel-test--session-id "alpha")
                                  (tmuxel-test--window-id "alpha" 0))))))))))
 
+(ert-deftest tmuxel-test-sidebar-companion ()
+  "The second bar marks a pane's row, its window's and its session's."
+  (tmuxel-test--with-server
+    (let* ((a1 (tmuxel-test--target "alpha" 0))
+           (pane (tmuxel-test--pane-of a1))
+           (tmuxel-sidebar--probe nil)
+           (tmuxel-sidebar--folded (make-hash-table :test #'equal))
+           (tmuxel-sidebar--shown (make-hash-table :test #'equal))
+           (lines (lambda ()
+                    (with-temp-buffer
+                      (tmuxel-sidebar--render (tmuxel-snapshot))
+                      (let (out)
+                        (dolist (pos (tmuxel-sidebar--row-starts) (nreverse out))
+                          (goto-char pos)
+                          (push (cons (get-text-property pos 'tmuxel-target)
+                                      (buffer-substring-no-properties pos (+ pos 2)))
+                                out)))))))
+      (tmuxel-test--set-agent a1 "working")
+      (puthash (tmuxel-test--window-id "alpha" 0) 'selected tmuxel-sidebar--shown)
+      ;; Without the function there is no column for it.
+      (let ((tmuxel-sidebar-companion-function nil))
+        (should (equal (cdr (assoc pane (funcall lines))) "▌ ")))
+      (let* ((tmuxel-sidebar-companion-function
+              (lambda (p) (equal (tmuxel-pane-id p) pane)))
+             (rows (funcall lines)))
+        (should (equal (cdr (assoc pane rows)) "▌▌"))
+        (should (equal (cdr (assoc a1 rows)) "▌▌"))
+        (should (equal (cdr (assoc (tmuxel-test--session-id "alpha") rows)) " ▌"))
+        (should (equal (cdr (assoc (tmuxel-test--target "alpha" 1) rows)) "  "))
+        (should (equal (cdr (assoc (tmuxel-test--session-id "zeta") rows)) "  ")))
+      ;; The bar is not indentation: ^ on the window finds its session.
+      (let ((tmuxel-sidebar-companion-function
+             (lambda (p) (equal (tmuxel-pane-id p) pane))))
+        (with-temp-buffer
+          (tmuxel-sidebar--render (tmuxel-snapshot))
+          (goto-char (tmuxel-sidebar--find a1))
+          (tmuxel-sidebar-up)
+          (should (equal (get-text-property (point) 'tmuxel-target)
+                         (tmuxel-test--session-id "alpha")))))
+      ;; An error in it costs the bar, not the sidebar.
+      (let ((tmuxel-sidebar-companion-function (lambda (_) (error "No"))))
+        (should (equal (cdr (assoc pane (funcall lines))) "▌ "))))))
+
+(ert-deftest tmuxel-test-sidebar-main-window ()
+  "Rows open in the last ordinary window, not in a side window."
+  (save-window-excursion
+    (delete-other-windows)
+    (let* ((main (selected-window))
+           (side (display-buffer-in-side-window
+                  (get-buffer-create " *tmuxel-side*") '((side . right))))
+           (bar (display-buffer-in-side-window
+                 (get-buffer-create " *tmuxel-bar*") '((side . left)))))
+      ;; As a restored layout leaves it: a side window, not dedicated.
+      (set-window-dedicated-p side nil)
+      (select-window main)
+      (select-window side)
+      (select-window bar)
+      (should (eq (tmuxel-sidebar--main-window) main)))))
+
 (ert-deftest tmuxel-test-sidebar-folding-and-icons ()
   (tmuxel-test--with-server
     (let* ((a1 (tmuxel-test--target "alpha" 0))

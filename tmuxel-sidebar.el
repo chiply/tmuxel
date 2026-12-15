@@ -132,6 +132,17 @@ their own.  An error in one is ignored."
   :type 'hook
   :group 'tmuxel)
 
+(defcustom tmuxel-sidebar-companion-function nil
+  "Function that says whether a pane's companion view is on screen, or nil.
+A companion is whatever else you open for a pane: the diff of what its
+agent changed, its log.  The function is called with a `tmuxel-pane'
+and returns non-nil when Emacs shows that pane's companion.  Its row,
+and those of its window and session, then get a second bar, in
+`tmuxel-sidebar-companion', next to the bar of rows whose terminal is
+on screen: both bars on one row mean the two belong together.  With
+nil the sidebar has no column for it.  An error in it is ignored."
+  :type '(choice (const :tag "None" nil) function))
+
 (defcustom tmuxel-sidebar-initially-folded nil
   "What the sidebar shows folded until you unfold it.
 A list of node types: `agents' and `tmux' are the two sections,
@@ -174,6 +185,11 @@ away.  For example, to keep the tmux tree closed until you want it:
   "Face of the bar marking rows that an Emacs window shows.
 The bar is drawn in the row's first column; the row of the window
 you are in gets the heavier bar."
+  :group 'tmuxel-sidebar)
+
+(defface tmuxel-sidebar-companion '((t :inherit default :weight bold))
+  "Face of the second bar, marking rows whose companion is on screen.
+See `tmuxel-sidebar-companion-function'."
   :group 'tmuxel-sidebar)
 
 (defface tmuxel-sidebar-marked '((t :inherit match))
@@ -253,6 +269,14 @@ a node not here is as `tmuxel-sidebar-initially-folded' says.")
   "While rendering, a table of session and window ids Emacs shows.
 The value is `selected' for the window you are in and its session,
 `shown' for any other on screen.")
+
+(defvar tmuxel-sidebar--companions nil
+  "While rendering, a table of the targets whose companion is on screen.
+Nil without `tmuxel-sidebar-companion-function'.")
+
+(defvar tmuxel-sidebar--owner nil
+  "While rendering an agent's tasks, the target of the agent.
+They get its companion bar, as they get its other one.")
 
 (defvar tmuxel-sidebar--marked nil
   "Targets of the rows you marked, in the order you marked them.")
@@ -580,17 +604,39 @@ See `tmuxel-sidebar--shown'."
       (puthash (cdr home) 'selected table))
     table))
 
+(defun tmuxel-sidebar--companion-table (snap)
+  "Return the table of SNAP's targets whose companion is on screen.
+See `tmuxel-sidebar-companion-function'; nil when that is nil."
+  (when tmuxel-sidebar-companion-function
+    (let ((table (make-hash-table :test #'equal)))
+      (dolist (pane (tmuxel-sidebar--real-panes snap))
+        (when (ignore-errors (funcall tmuxel-sidebar-companion-function pane))
+          (let ((sid (tmuxel-pane-session-id pane)))
+            (puthash (tmuxel-pane-id pane) t table)
+            (puthash (concat sid ":" (tmuxel-pane-window-id pane)) t table)
+            (puthash sid t table))))
+      table)))
+
+(defun tmuxel-sidebar--gutter (target)
+  "Return the companion column for the row of TARGET, \"\" without one."
+  (cond ((null tmuxel-sidebar--companions) "")
+        ((gethash (or tmuxel-sidebar--owner target) tmuxel-sidebar--companions)
+         (propertize (tmuxel--glyph "▌" "|") 'face 'tmuxel-sidebar-companion))
+        (t " ")))
+
 (defun tmuxel-sidebar--row (target mark lines &rest props)
   "Insert LINES as one row opening TARGET.
 MARK, from `tmuxel-sidebar--mark', draws a bar in the first column of
-each line.  PROPS are more text properties for the whole row."
+each line; the companion bar, when there is a column for it, comes
+second.  PROPS are more text properties for the whole row."
   (let ((start (point))
+        (gutter (tmuxel-sidebar--gutter target))
         (bar (pcase mark
                ('selected (propertize (tmuxel--glyph "▌" "|") 'face 'tmuxel-sidebar-shown))
                ('shown (propertize (tmuxel--glyph "▎" "|") 'face 'tmuxel-sidebar-shown)))))
     (dolist (line lines)
-      (insert (if (and bar (string-prefix-p " " line))
-                  (concat bar (substring line 1))
+      (insert (if (string-prefix-p " " line)
+                  (concat (or bar " ") gutter (substring line 1))
                 line)
               "\n"))
     (add-text-properties start (point)
@@ -1006,8 +1052,9 @@ commands follow (see `tmuxel-sidebar-tasks')."
     (unless folded
       (dolist (child (cdr node))
         (tmuxel-sidebar--insert-agent child (1+ depth)))
-      (dolist (task tasks)
-        (tmuxel-sidebar--insert-task task (1+ depth) mark)))))
+      (let ((tmuxel-sidebar--owner pid))
+        (dolist (task tasks)
+          (tmuxel-sidebar--insert-task task (1+ depth) mark))))))
 
 ;;;; The tmux tree
 
@@ -1093,11 +1140,24 @@ pane row."
     (unless (tmuxel-sidebar--folded-p 'session sid)
       (dolist (w windows) (tmuxel-sidebar--insert-window snap w)))))
 
+(defun tmuxel-sidebar--main-window ()
+  "Return the window you were last in, leaving side windows out.
+A side window beside the sidebar, a diff say, is not where a terminal
+should open, even when you were last in it.  With no other window, the
+one you were last in, whatever it is."
+  (or (car (seq-sort-by #'window-use-time #'>
+                        (seq-remove (lambda (w)
+                                      (or (eq w (selected-window))
+                                          (window-dedicated-p w)
+                                          (window-parameter w 'window-side)))
+                                    (window-list nil 'no-minibuffer))))
+      (get-mru-window nil nil t)))
+
 (defun tmuxel-sidebar--current-home ()
   "Return the home (SESSION-ID . WINDOW-ID) of the window you are in."
   (let* ((sidebar (get-buffer-window tmuxel-sidebar-buffer-name))
          (win (if (eq (selected-window) sidebar)
-                  (get-mru-window nil nil t)
+                  (tmuxel-sidebar--main-window)
                 (selected-window))))
     (and (window-live-p win)
          (buffer-local-value 'tmuxel--home (window-buffer win)))))
@@ -1117,6 +1177,10 @@ SECTION, `agents' or `tmux', folds on it."
 (defun tmuxel-sidebar--render (snap)
   "Fill the current buffer with the sidebar of SNAP."
   (let* ((tmuxel-sidebar--shown (or tmuxel-sidebar--shown (tmuxel-sidebar--shown-table)))
+         (tmuxel-sidebar--companions (tmuxel-sidebar--companion-table snap))
+         ;; Its column comes out of every line's room.
+         (tmuxel-sidebar--width (- (or tmuxel-sidebar--width tmuxel-sidebar-width)
+                                   (if tmuxel-sidebar--companions 1 0)))
          (tmuxel--extras (list :branches (make-hash-table :test #'equal)))
          (agents (tmuxel-sidebar-agents snap))
          (sessions (tmuxel--sort-sessions (tmuxel-snapshot-sessions snap))))
@@ -1312,7 +1376,7 @@ selected.  The buffer is shown in the window you were last in."
 
 (defun tmuxel-sidebar--to-main-window ()
   "Select the window you were last in before the sidebar."
-  (let ((win (get-mru-window nil nil t)))
+  (let ((win (tmuxel-sidebar--main-window)))
     (when (and (window-live-p win)
                (not (eq (window-buffer win) (get-buffer tmuxel-sidebar-buffer-name))))
       (select-window win))))
@@ -1449,7 +1513,8 @@ Both sections open; point stays on its row, or the row that now holds it."
   "Return the column the text of the row at POS begins at."
   (save-excursion
     (goto-char pos)
-    (forward-char 1)                    ; the column of the shown-bar
+    ;; The column of the shown-bar, and the companion bar's.
+    (forward-char (if tmuxel-sidebar-companion-function 2 1))
     (skip-chars-forward " ")
     (current-column)))
 

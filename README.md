@@ -327,6 +327,26 @@ the agent's working directory:
           (lambda (pane) (abbreviate-file-name (tmuxel-pane-path pane))))
 ```
 
+A bar in the first column marks the rows whose terminal is on screen.
+If you keep something else open beside a terminal, such as the diff of
+what its agent changed, set `tmuxel-sidebar-companion-function` to a
+function that takes a `tmuxel-pane` and returns non-nil when that
+pane's companion is on screen. Its rows get a second bar, next to the
+first: both bars on one row mean the terminal and the companion belong
+together.
+
+```elisp
+;; Mark panes whose directory has a visible Magit status buffer.
+(setq tmuxel-sidebar-companion-function
+      (lambda (pane)
+        (seq-some (lambda (w)
+                    (with-current-buffer (window-buffer w)
+                      (and (derived-mode-p 'magit-status-mode)
+                           (file-in-directory-p (tmuxel-pane-path pane)
+                                                default-directory))))
+                  (window-list))))
+```
+
 ## Bridging Emacs and tmux
 
 ### Windows in `consult-buffer`
@@ -600,6 +620,7 @@ which also covers `consult-buffer`:
 | `tmuxel-drift` | the lighter while a buffer has drifted |
 | `tmuxel-agent-blocked`, `-done`, `-working`, `-idle` | agent states (inherit `error`, `success`, `warning`, `shadow`) |
 | `tmuxel-sidebar-shown` | the sidebar's bar on rows Emacs shows |
+| `tmuxel-sidebar-companion` | the second bar, on rows whose companion is on screen |
 | `tmuxel-sidebar-marked`, `tmuxel-sidebar-held` | rows you marked, rows you picked up (inherit `match`, `region`) |
 | `tmuxel-edit-id`, `tmuxel-edit-session` | ids and comments, and session names, in `tmuxel-edit` |
 | `tmuxel-sidebar-model` | an agent's model in the sidebar |
