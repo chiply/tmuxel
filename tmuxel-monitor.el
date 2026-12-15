@@ -92,14 +92,16 @@ see the server change too (a dashboard redraws from here).")
     "message" "config-error" "paste-buffer-changed" "paste-buffer-deleted")
   "Notifications that never change what tmuxel buffers show.")
 
-;; tmux sends no notification when a pane's title or a user option
-;; changes, so the monitor subscribes to every title, agent state and
-;; agent task stamp on the server (tmux 3.2+); a change arrives as
-;; %subscription-changed, at most once a second.
+;; tmux sends no notification when a pane's title, a user option or
+;; its directory changes, so the monitor subscribes to every title,
+;; agent state, agent task stamp and directory on the server (tmux
+;; 3.2+); a change arrives as %subscription-changed, at most once a
+;; second.
 (defconst tmuxel--monitor-subscription
   (concat "tmuxel-titles::"
           "#{S:#{W:#{P:#{pane_id}=#{pane_title}=#{" tmuxel-agent-option "}"
           "=#{" tmuxel-agent-tasks-time-option "}"
+          "=#{pane_current_path}"
           tmuxel--sep "}}}")
   "The `refresh-client -B' subscription that reports title changes.")
 
@@ -233,6 +235,43 @@ any command failed."
       (setq tmuxel--monitor-failures 0)
       (tmuxel--monitor-stop)))))
 
+;;;; Directory tracking
+
+(defcustom tmuxel-track-directory t
+  "When non-nil, a tmuxel buffer's `default-directory' follows tmux.
+It is the directory of the active pane in the window the buffer
+shows, as tmux reads it from the pane's process -- so it follows `cd'
+in any shell, and any program, with no shell setup.  Inside tmux the
+terminal never sees a shell's OSC 7 report, so without this the
+buffer keeps the directory it was opened in.  A pane running ssh
+reports the local directory ssh was started in."
+  :group 'tmuxel
+  :type 'boolean)
+
+(defun tmuxel--shown-window (buffer snap)
+  "Return the window on screen in BUFFER per SNAP: its client's, else home."
+  (with-current-buffer buffer
+    (or (when-let* ((client (tmuxel--buffer-client buffer snap))
+                    (wid (tmuxel-client-window-id client)))
+          (tmuxel-snapshot-window
+           snap (or (tmuxel-snapshot-real-session-of snap wid)
+                    (tmuxel-client-session-id client))
+           wid))
+        (tmuxel-snapshot-window snap (car tmuxel--home) (cdr tmuxel--home)))))
+
+(defun tmuxel--track-directory (buffer snap)
+  "Point BUFFER's `default-directory' at its pane on screen in SNAP."
+  (when-let* ((tmuxel-track-directory)
+              (window (tmuxel--shown-window buffer snap))
+              (path (tmuxel-window-path window))
+              ((not (string-empty-p path)))
+              (dir (file-name-as-directory path)))
+    (with-current-buffer buffer
+      (unless (or (equal default-directory dir)
+                  (file-remote-p default-directory)
+                  (not (file-directory-p dir)))
+        (setq default-directory dir)))))
+
 ;;;; Reconcile
 
 (defun tmuxel--schedule-reconcile ()
@@ -307,7 +346,8 @@ any command failed."
             (let ((drift (tmuxel--drift-of buffer snap)))
               (unless (equal drift tmuxel--drift)
                 (setq tmuxel--drift drift)
-                (force-mode-line-update))))))))
+                (force-mode-line-update)))
+            (tmuxel--track-directory buffer snap))))))
     (tmuxel--monitor-sync)
     (run-hook-with-args 'tmuxel-reconcile-functions snap)))
 

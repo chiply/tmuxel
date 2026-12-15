@@ -287,6 +287,37 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
         (should (equal (tmuxel-client-window-id client)
                        (tmuxel-test--window-id "alpha" 1)))))))
 
+(ert-deftest tmuxel-test-directory-tracking ()
+  (tmuxel-test--with-server
+    (let* ((tmuxel-monitor t)
+           (here (file-name-as-directory (file-truename (make-temp-file "tmuxel-cd" t))))
+           (there (file-name-as-directory (file-truename (make-temp-file "tmuxel-cd" t))))
+           (buf (tmuxel-open (tmuxel-test--target "alpha" 1))))
+      (unwind-protect
+          (progn
+            (tmuxel-test--client-of buf)
+            (should (tmuxel-test--wait (lambda () (process-live-p tmuxel--monitor))))
+            ;; A pane changing directory reaches the buffer through the
+            ;; subscription.  (Respawning stands in for a cd: a shell in
+            ;; batch may not be reading keys yet.)
+            (tmuxel-test--tmux "respawn-pane" "-k" "-t" "=alpha:1" "-c" here "exec sleep 600")
+            (should (tmuxel-test--wait
+                     (lambda () (equal (buffer-local-value 'default-directory buf) here))))
+            ;; It follows the window the client shows, not the home window.
+            (tmuxel-test--tmux "respawn-pane" "-k" "-t" "=alpha:2" "-c" there "exec sleep 600")
+            (tmuxel-test--tmux "select-window" "-t"
+                               (concat "=" (buffer-local-value 'tmuxel--helper buf) ":2"))
+            (should (tmuxel-test--wait
+                     (lambda () (equal (buffer-local-value 'default-directory buf) there))))
+            ;; Turned off, the buffer keeps what it has.
+            (let ((tmuxel-track-directory nil))
+              (tmuxel-test--tmux "select-window" "-t"
+                                 (concat "=" (buffer-local-value 'tmuxel--helper buf) ":1"))
+              (tmuxel-reconcile)
+              (should (equal (buffer-local-value 'default-directory buf) there))))
+        (delete-directory here)
+        (delete-directory there)))))
+
 (ert-deftest tmuxel-test-monitor-follows-tmux ()
   (tmuxel-test--with-server
     (let* ((tmuxel-monitor t)

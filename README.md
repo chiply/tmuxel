@@ -63,6 +63,13 @@ tmuxel buffer exists: buffers follow window renames, notice drift, move
 with a window moved to another session, and are killed when their window
 closes (see `tmuxel-on-window-close`). It is event-driven, with no polling.
 
+A buffer's `default-directory` follows the directory of the pane on
+screen, as tmux reads it from the pane's process. So `find-file`,
+`project.el`, compile and Magit start where you `cd`'d, in any shell or
+program, with no shell setup. (Inside tmux the terminal never sees a
+shell's OSC 7 directory report.) For a pane running ssh this is the
+local directory ssh started in. Turn it off with `tmuxel-track-directory`.
+
 ## Install
 
 Requires Emacs 29.1+ and tmux (tested on 3.6a). Everything else is
@@ -538,6 +545,8 @@ which also covers `consult-buffer`:
 - `tmuxel-buffer-name-title-width`: longest title `%t` shows (40 columns).
 - `tmuxel-display-buffer-action`: where buffers are shown.
 - `tmuxel-kill-buffer-on-exit`: kill a buffer when its tmux client exits.
+- `tmuxel-track-directory`: keep each buffer's `default-directory` on its
+  pane's directory (on by default).
 - `tmuxel-on-window-close`: `kill` or `keep` a buffer whose window closed.
 - `tmuxel-monitor`: keep buffers in sync through the control client.
 - `tmuxel-reconcile-delay`: seconds to batch a burst of tmux notifications.
