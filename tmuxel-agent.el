@@ -54,15 +54,19 @@
 (defconst tmuxel-agent-states '("blocked" "done" "working" "idle")
   "Agent states, the one that wants you most first.")
 
-(defface tmuxel-agent-blocked '((t :weight bold :inverse-video t))
+;; Signal colours, borrowed from the theme: `error', `success' and
+;; `warning' are the faces every theme gives its own red, green and
+;; amber, so the states read as red, green and yellow on a plain light
+;; or dark frame and in the theme's own hues anywhere else.
+(defface tmuxel-agent-blocked '((t :inherit error :weight bold))
   "Face of an agent waiting for your answer."
   :group 'tmuxel)
 
-(defface tmuxel-agent-done '((t :weight bold))
+(defface tmuxel-agent-done '((t :inherit success :weight bold))
   "Face of an agent that finished while you were elsewhere."
   :group 'tmuxel)
 
-(defface tmuxel-agent-working '((t))
+(defface tmuxel-agent-working '((t :inherit warning :weight normal))
   "Face of an agent at work."
   :group 'tmuxel)
 

@@ -93,12 +93,13 @@ see the server change too (a dashboard redraws from here).")
   "Notifications that never change what tmuxel buffers show.")
 
 ;; tmux sends no notification when a pane's title or a user option
-;; changes, so the monitor subscribes to every title and agent state on
-;; the server (tmux 3.2+); a change arrives as %subscription-changed,
-;; at most once a second.
+;; changes, so the monitor subscribes to every title, agent state and
+;; agent task stamp on the server (tmux 3.2+); a change arrives as
+;; %subscription-changed, at most once a second.
 (defconst tmuxel--monitor-subscription
   (concat "tmuxel-titles::"
           "#{S:#{W:#{P:#{pane_id}=#{pane_title}=#{" tmuxel-agent-option "}"
+          "=#{" tmuxel-agent-tasks-time-option "}"
           tmuxel--sep "}}}")
   "The `refresh-client -B' subscription that reports title changes.")
 

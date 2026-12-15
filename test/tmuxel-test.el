@@ -714,7 +714,7 @@ The defaults come last: of repeated keywords the first one counts."
                                (tmuxel-sidebar-agents snap))
                        '("%9")))
         (with-temp-buffer
-          (tmuxel-sidebar--insert-agent (car (tmuxel-sidebar-agents snap)) 0 nil)
+          (tmuxel-sidebar--insert-agent (car (tmuxel-sidebar-agents snap)) 0)
           (should (string-match-p "^ ◇ ✳ Fix the parser +s:1\n   state unknown · claude · 2h\n\\'"
                                   (buffer-substring-no-properties (point-min) (point-max)))))))
     ;; Window and session roll-ups.
@@ -763,7 +763,7 @@ The defaults come last: of repeated keywords the first one counts."
             (should (string-match-p "^ agents +1 blocked 1 done 1 working$" text))
             (should (string-match-p "^ ✓ z1 +zeta:0$" text))
             (should (string-match-p "^ ● a1 +alpha:0$" text))
-            (should (string-match-p "^   working · claude · 2m$" text))
+            (should (string-match-p "^   working 2m · claude$" text))
             (should (string-match-p "^   ↳ ◆ reviewer +alpha:1$" text))
             (should (string-match-p "^ tmux +2 sessions$" text))
             ;; Sessions roll up their most urgent window.
@@ -913,6 +913,552 @@ The defaults come last: of repeated keywords the first one counts."
     (with-temp-buffer
       (insert "echo hello")
       (should-not (tmuxel-capf)))))
+
+;;;; Sidebar: agent details, tasks, marks, actions
+
+(ert-deftest tmuxel-test-sidebar-agent-details ()
+  (let* ((now (truncate (float-time)))
+         (pane (tmuxel-test--pane :agent "working" :agent-name "claude" :agent-at (- now 180)
+                                  :agent-model "Opus 5.5 (1M context)" :agent-effort "xhigh"
+                                  :agent-cost "4.1234" :agent-ctx 92
+                                  :agent-session "parser-fix" :title "✳ Something"
+                                  :session-id "$0" :session-name "s"
+                                  :window-id "@1" :window-index 1 :window-name "w"))
+         (tmuxel-sidebar--shown nil))
+    (with-temp-buffer
+      (tmuxel-sidebar--insert-agent (list pane) 0)
+      (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+        ;; The agent's own session name labels it; the model loses its
+        ;; parenthetical; cost and context use get a line of their own.
+        (should (string-match-p "^ ● parser-fix +s:1\n" text))
+        (should (string-match-p "^   working 3m · Opus 5\\.5 xhigh\n" text))
+        (should (string-match-p "^   \\$4\\.12 · ctx 92%\n\\'" text)))
+      (goto-char (point-min))
+      (search-forward "ctx 92%")
+      (should (eq (get-text-property (1- (point)) 'face) 'tmuxel-sidebar-full)))))
+
+(ert-deftest tmuxel-test-sidebar-agent-functions ()
+  (let* ((pane (tmuxel-test--pane :id "%7" :agent "working" :agent-name "claude"
+                                  :agent-cost "1" :session-id "$0" :session-name "s"
+                                  :window-id "@1" :window-index 1 :window-name "w"))
+         (tmuxel-sidebar--shown nil)
+         (tmuxel-sidebar-agent-functions
+          (list (lambda (p) (concat "+3 −1 in " (tmuxel-pane-id p)))
+                #'ignore
+                (lambda (_) (error "Broken"))
+                (lambda (_) ""))))
+    (with-temp-buffer
+      (tmuxel-sidebar--insert-agent (list pane) 0)
+      ;; Added after the cost; nil, "" and errors add nothing.
+      (should (string-match-p "^   \\$1\\.00 · \\+3 −1 in %7\n\\'"
+                              (buffer-substring-no-properties (point-min) (point-max)))))
+    ;; No cost or context: the line is theirs alone.
+    (setf (tmuxel-pane-agent-cost pane) nil)
+    (with-temp-buffer
+      (tmuxel-sidebar--insert-agent (list pane) 0)
+      (should (string-match-p "^   \\+3 −1 in %7\n\\'"
+                              (buffer-substring-no-properties (point-min) (point-max)))))))
+
+(ert-deftest tmuxel-test-sidebar-tasks ()
+  (let* ((dir (make-temp-file "tmuxel-tasks" t))
+         (now (truncate (float-time)))
+         (tasks (expand-file-name "s.jsonl" dir))
+         (out-ok (expand-file-name "b1.output" dir))
+         (out-bad (expand-file-name "b2.output" dir))
+         (out-run (expand-file-name "b3.output" dir))
+         (agent (expand-file-name "agent-a1.jsonl" dir))
+         (tmuxel-sidebar--task-cache (make-hash-table :test #'equal))
+         (tmuxel-sidebar--shown nil))
+    (unwind-protect
+        (progn
+          (with-temp-file out-ok (insert "built\n[exited with code 0]\n"))
+          (with-temp-file out-bad (insert "boom\n[exited with code 2]\n"))
+          (with-temp-file out-run (insert "still going\n"))
+          (with-temp-file agent (insert "{}\n"))
+          (with-temp-file (expand-file-name "agent-a1.meta.json" dir)
+            (insert "{\"agentType\":\"Explore\",\"description\":\"Map the parser\",\"finished\":false}"))
+          (with-temp-file tasks
+            (dolist (task `((:kind "agent" :id "a1" :status "running" :at ,(- now 60) :path ,agent)
+                            (:kind "bash" :id "b1" :desc "make" :status "running" :at ,now :path ,out-ok)
+                            (:kind "bash" :id "b2" :cmd "make test" :status "running" :at ,now :path ,out-bad)
+                            (:kind "bash" :id "b3" :desc "serve" :status "running" :at ,now :path ,out-run)
+                            (:kind "monitor" :id "m1" :desc "old" :status "stopped" :at ,(- now 9000) :end ,(- now 8000))
+                            (:kind "bash" :id "b3" :desc "dev server")))
+              (insert (json-serialize task) "\n")))
+          (let* ((pane (tmuxel-test--pane :agent "working" :agent-tasks tasks
+                                          :session-id "$0" :session-name "s"
+                                          :window-id "@1" :window-index 1 :window-name "w"))
+                 (found (tmuxel-sidebar-tasks pane)))
+            ;; Later lines update a task; long-finished ones drop out.
+            (should (equal (mapcar (lambda (task) (plist-get task :id)) found)
+                           '("a1" "b1" "b2" "b3")))
+            (should (equal (plist-get (nth 3 found) :desc) "dev server"))
+            ;; The subagent's metadata names it; the output files settle
+            ;; the background commands.
+            (should (equal (plist-get (nth 0 found) :desc) "Map the parser"))
+            (should (equal (plist-get (nth 0 found) :status) "running"))
+            (should (equal (plist-get (nth 1 found) :status) "done"))
+            (should (equal (plist-get (nth 2 found) :status) "failed"))
+            (should (equal (plist-get (nth 2 found) :code) 2))
+            (should (equal (plist-get (nth 3 found) :status) "running"))
+            (with-temp-buffer
+              (tmuxel-sidebar--insert-agent (list pane) 0)
+              (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+                (should (string-match-p "^   ↳ ● Explore Map the parser +1m$" text))
+                (should (string-match-p "^   ↳ ✓ \\$ make +done · <1m$" text))
+                (should (string-match-p "^   ↳ ✗ \\$ make test +exit 2 · <1m$" text)))
+              ;; Task rows are read-only: no tmux action runs on them.
+              (goto-char (point-min))
+              (search-forward "make test")
+              (should (get-text-property (point) 'tmuxel-task))
+              (should-error (tmuxel-sidebar--tmux-target) :type 'user-error)))
+          ;; With the agent's prompt time, the tasks of that prompt stay
+          ;; and earlier finished ones go, however recent; running ones
+          ;; always stay.
+          (with-temp-file tasks
+            (dolist (task `((:kind "bash" :id "old" :status "done" :at ,(- now 100) :end ,(- now 50))
+                            (:kind "bash" :id "long" :status "running" :at ,(- now 100) :path ,out-run)
+                            (:kind "bash" :id "new" :status "running" :at ,(- now 10) :path ,out-ok)))
+              (insert (json-serialize task) "\n")))
+          (cl-flet ((ids (pane) (mapcar (lambda (task) (plist-get task :id))
+                                        (tmuxel-sidebar-tasks pane))))
+            (should (equal (ids (tmuxel-test--pane :agent "working" :agent-tasks tasks
+                                                   :agent-prompt-at (- now 30)))
+                           '("long" "new")))
+            ;; Without it, finished tasks linger.
+            (should (equal (ids (tmuxel-test--pane :agent "working" :agent-tasks tasks))
+                           '("old" "long" "new")))
+            ;; No limit by default; with one, the newest.
+            (let ((tmuxel-sidebar-task-limit 1))
+              (should (equal (ids (tmuxel-test--pane :agent "working" :agent-tasks tasks))
+                             '("new")))))
+          ;; A workflow's agent writes its transcript a level down; the
+          ;; guessed path is found there.
+          (let ((run (expand-file-name "workflows/wf_1" dir)))
+            (make-directory run t)
+            (with-temp-file (expand-file-name "agent-w1.jsonl" run) (insert "{}\n"))
+            (with-temp-file (expand-file-name "agent-w1.meta.json" run)
+              (insert "{\"agentType\":\"workflow-subagent\",\"description\":\"judge 1\"}"))
+            (let ((task (tmuxel-sidebar--settle
+                         (list :kind "agent" :id "w1" :status "running"
+                               :path (expand-file-name "agent-w1.jsonl" dir)))))
+              (should (equal (plist-get task :path) (expand-file-name "agent-w1.jsonl" run)))
+              (should (equal (plist-get task :desc) "judge 1"))))
+          ;; A finished subagent is done.
+          (with-temp-file (expand-file-name "agent-a1.meta.json" dir)
+            (insert "{\"agentType\":\"Explore\",\"description\":\"Map the parser\",\"finished\":true}"))
+          (should (equal (plist-get (tmuxel-sidebar--settle
+                                     (list :kind "agent" :id "a1" :status "running" :path agent))
+                                    :status)
+                         "done")))
+      (delete-directory dir t))))
+
+(ert-deftest tmuxel-test-sidebar-subagent-stats ()
+  (should (equal (tmuxel-sidebar--model-name "claude-opus-5-5") "Opus 5.5"))
+  (should (equal (tmuxel-sidebar--model-name "claude-haiku-4-5-20251001") "Haiku 4.5"))
+  (should (equal (tmuxel-sidebar--model-name "claude-sonnet-4-20250514") "Sonnet 4"))
+  (should (equal (tmuxel-sidebar--tokens 812) "812"))
+  (should (equal (tmuxel-sidebar--tokens 48213) "48k"))
+  (let* ((file (make-temp-file "tmuxel-agent" nil ".jsonl"))
+         (tmuxel-sidebar--transcript-cache (make-hash-table :test #'equal))
+         (turn (lambda (tool input tokens)
+                 (json-serialize
+                  `(:type "assistant" :effort "medium" :timestamp "t"
+                    :message (:model "claude-opus-5-5"
+                              :usage (:input_tokens ,tokens :output_tokens 10
+                                      :cache_read_input_tokens 0
+                                      :cache_creation_input_tokens 0)
+                              :content [(:type "text" :text "ok")
+                                        (:type "tool_use" :name ,tool :input ,input)]))))))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert (json-serialize '(:type "user" :message (:role "user" :content "Go"))) "\n"
+                    (funcall turn "Grep" '(:pattern "defun parse") 990) "\n"))
+          (let ((stats (tmuxel-sidebar--transcript-stats file)))
+            (should (equal (plist-get stats :model) "claude-opus-5-5"))
+            (should (equal (plist-get stats :effort) "medium"))
+            (should (= (plist-get stats :tools) 1))
+            (should (= (plist-get stats :tokens) 1000))
+            (should (equal (plist-get stats :doing) "Grep defun parse")))
+          ;; Appended lines are counted on top; a partial last line waits.
+          (with-temp-buffer
+            (insert (funcall turn "Read" '(:file_path "/src/parse.el") 1990) "\n"
+                    "{\"type\":\"assist")
+            (append-to-file (point-min) (point-max) file))
+          (let ((stats (tmuxel-sidebar--transcript-stats file)))
+            (should (= (plist-get stats :tools) 2))
+            (should (= (plist-get stats :tokens) 3000))
+            (should (equal (plist-get stats :doing) "Read /src/parse.el")))
+          ;; The rows: model and use, and while it runs what it is doing.
+          (let ((tmuxel-sidebar--shown nil))
+            (with-temp-buffer
+              (tmuxel-sidebar--insert-task
+               (list :kind "agent" :id "a1" :type "Explore" :desc "Map it"
+                     :status "running" :at (truncate (float-time)) :path file)
+               1 nil)
+              (should (string-match-p
+                       (concat "\\`   ↳ ● Explore Map it +<1m\n"
+                               "       Opus 5\\.5 medium · 2 tools · 3k tok\n"
+                               "       ⚙ Read /src/parse\\.el\n\\'")
+                       (buffer-substring-no-properties (point-min) (point-max)))))))
+      (delete-file file))))
+
+(ert-deftest tmuxel-test-sidebar-marks ()
+  (let ((tmuxel-sidebar--shown (make-hash-table :test #'equal)))
+    (puthash "@1" 'selected tmuxel-sidebar--shown)
+    (puthash "@2" 'shown tmuxel-sidebar--shown)
+    (with-temp-buffer
+      (tmuxel-sidebar--row "t1" (tmuxel-sidebar--mark "@1") '(" one" " two"))
+      (tmuxel-sidebar--row "t2" (tmuxel-sidebar--mark "@2") '(" three"))
+      (tmuxel-sidebar--row "t3" (tmuxel-sidebar--mark "@3") '(" four"))
+      ;; A bar replaces the first column; nothing else changes, and no
+      ;; face is laid over the row.
+      (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                     "▌one\n▌two\n▎three\n four\n"))
+      (should (eq (get-text-property 1 'face) 'tmuxel-sidebar-shown))
+      (should-not (get-text-property (- (point-max) 3) 'face)))))
+
+(ert-deftest tmuxel-test-transcript ()
+  (let ((file (make-temp-file "tmuxel-transcript" nil ".jsonl")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (dolist (entry '((:type "user" :message (:role "user" :content "Find the parser"))
+                             (:type "assistant"
+                              :message (:role "assistant"
+                                        :content [(:type "thinking" :thinking "hmm")
+                                                  (:type "text" :text "Looking.")
+                                                  (:type "tool_use" :name "Grep"
+                                                   :input (:pattern "defun parse"))]))
+                             (:type "user"
+                              :message (:role "user"
+                                        :content [(:type "tool_result" :content "a\nb\nc")]))
+                             (:type "user"
+                              :message (:role "user"
+                                        :content [(:type "tool_result" :is_error t
+                                                   :content "No such file")]))
+                             (:type "attachment")))
+              (insert (json-serialize entry) "\n")))
+          (let ((buffer (tmuxel-transcript-show file "test")))
+            (unwind-protect
+                (with-current-buffer buffer
+                  (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                                 (concat "▶ Find the parser\n\n"
+                                         "Looking.\n\n"
+                                         "⚙ Grep  defun parse\n"
+                                         "    ↳ 3 lines\n"
+                                         "    ↳ error: No such file\n"))))
+              (kill-buffer buffer))))
+      (delete-file file)
+      (when (timerp tmuxel-transcript--timer)
+        (cancel-timer tmuxel-transcript--timer)
+        (setq tmuxel-transcript--timer nil)))))
+
+(ert-deftest tmuxel-test-sidebar-actions ()
+  (tmuxel-test--with-server
+    (let ((sid (tmuxel-test--session-id "alpha"))
+          (a1 (tmuxel-test--target "alpha" 0))
+          (tmuxel-confirm-destructive nil))
+      (with-temp-buffer
+        (let ((rows (current-buffer)))
+          (tmuxel-sidebar--row sid nil '(" alpha"))
+          (tmuxel-sidebar--row a1 nil '(" a1"))
+          ;; An action runs in the window you were last in, so each
+          ;; step starts from the rows buffer again.
+          (cl-flet ((on-row (n command)
+                      (with-current-buffer rows
+                        (goto-char (point-min))
+                        (forward-line n)
+                        (funcall command))))
+            ;; r on a session renames it, on a window renames the window.
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "renamed")))
+              (on-row 0 #'tmuxel-sidebar-rename))
+            (should (equal (tmuxel-test--tmux "display-message" "-p" "-t" sid "#{session_name}")
+                           "renamed"))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "win")))
+              (on-row 1 #'tmuxel-sidebar-rename))
+            (should (equal (tmuxel-test--tmux "display-message" "-p" "-t" a1 "#{window_name}")
+                           "win"))
+            ;; | splits the window; break is refused on a window.
+            (on-row 1 #'tmuxel-sidebar-split-right)
+            (should (equal (tmuxel-test--tmux "display-message" "-p" "-t" a1 "#{window_panes}")
+                           "2"))
+            (should-error (on-row 1 #'tmuxel-sidebar-break) :type 'user-error)))))))
+
+;;;; Rearranging
+
+(defun tmuxel-test--names (session)
+  "Return the window names of SESSION in index order."
+  (split-string (tmuxel-test--tmux "list-windows" "-t" (concat "=" session) "-F" "#{window_name}")
+                "\n" t))
+
+(defun tmuxel-test--session-names ()
+  "Return the session names in the order tmuxel lists them."
+  (mapcar #'tmuxel-session-name (tmuxel-snapshot-sessions (tmuxel-snapshot))))
+
+(ert-deftest tmuxel-test-arrange-windows ()
+  (tmuxel-test--with-server
+    (let ((a1 (tmuxel-test--target "alpha" 0))
+          (a3 (tmuxel-test--target "alpha" 2))
+          (z1 (tmuxel-test--target "zeta" 0))
+          (alpha (tmuxel-test--session-id "alpha")))
+      ;; Before a window, in the same session.
+      (tmuxel-arrange-place-windows (list a3) a1 t)
+      (should (equal (tmuxel-test--names "alpha") '("a3" "a1" "a2")))
+      ;; After a window in another session; zeta keeps a window.
+      (tmuxel-test--tmux "new-window" "-d" "-t" "zeta:" "-n" "z2")
+      (tmuxel-arrange-place-windows (list z1) (concat alpha ":" (cadr (split-string a1 ":"))))
+      (should (equal (tmuxel-test--names "alpha") '("a3" "a1" "z1" "a2")))
+      ;; A session as the anchor: its start, then its end, several at once.
+      (let ((ids (mapcar (lambda (i) (tmuxel-test--target "alpha" i)) '(2 3))))
+        (tmuxel-arrange-place-windows ids alpha t)
+        (should (equal (tmuxel-test--names "alpha") '("z1" "a2" "a3" "a1"))))
+      (tmuxel-arrange-place-windows (list (tmuxel-test--target "alpha" 0)) alpha)
+      (should (equal (tmuxel-test--names "alpha") '("a2" "a3" "a1" "z1")))
+      (should-error (tmuxel-arrange-place-windows (list a1) a1) :type 'user-error)
+      ;; An exact order.
+      (tmuxel-arrange-order-windows
+       alpha (mapcar (lambda (n) (tmuxel-test--tmux "display-message" "-p" "-t" (concat "alpha:" n)
+                                                    "#{window_id}"))
+                     '("a1" "z1" "a2" "a3")))
+      (should (equal (tmuxel-test--names "alpha") '("a1" "z1" "a2" "a3"))))))
+
+(ert-deftest tmuxel-test-arrange-panes ()
+  (tmuxel-test--with-server
+    (let* ((a1 (tmuxel-test--target "alpha" 0))
+           (a2 (tmuxel-test--target "alpha" 1))
+           (p2 (tmuxel-test--tmux "display-message" "-p" "-t" a2 "#{pane_id}"))
+           (zeta (tmuxel-test--session-id "zeta")))
+      (tmuxel-arrange-join-panes (list p2) a1)
+      (should (equal (tmuxel-test--tmux "display-message" "-p" "-t" a1 "#{window_panes}") "2"))
+      (should (equal (tmuxel-test--names "alpha") '("a1" "a3")))
+      ;; Out again, into a window of its own at the start of zeta.
+      (tmuxel-arrange-break-panes (list p2) zeta t)
+      (should (equal (tmuxel-test--tmux "display-message" "-p" "-t" "zeta:^" "#{pane_id}") p2))
+      ;; Pane order by swapping.
+      (let* ((w (tmuxel-test--tmux "display-message" "-p" "-t" a1 "#{window_id}"))
+             (_ (tmuxel-test--tmux "split-window" "-d" "-t" a1))
+             (panes (tmuxel-arrange-window-panes w)))
+        (tmuxel-arrange-order-panes w (reverse panes))
+        (should (equal (tmuxel-arrange-window-panes w) (reverse panes)))))))
+
+(ert-deftest tmuxel-test-session-order ()
+  (tmuxel-test--with-server
+    (tmuxel-test--tmux "new-session" "-d" "-s" "mid")
+    (should (equal (tmuxel-test--session-names) '("zeta" "alpha" "mid")))
+    (let ((zeta (tmuxel-test--session-id "zeta"))
+          (mid (tmuxel-test--session-id "mid")))
+      (tmuxel-arrange-place-sessions (list mid) zeta t)
+      (should (equal (tmuxel-test--session-names) '("mid" "zeta" "alpha")))
+      (tmuxel-arrange-shift-session mid 2)
+      (should (equal (tmuxel-test--session-names) '("zeta" "alpha" "mid")))
+      (should-error (tmuxel-arrange-shift-session mid 1) :type 'user-error)
+      ;; A session tmux made after the order was set goes last.
+      (tmuxel-test--tmux "new-session" "-d" "-s" "late")
+      (should (equal (car (last (tmuxel-test--session-names))) "late"))
+      (let ((tmuxel-sort-order 'name))
+        (should-error (tmuxel-arrange-shift-session mid -1) :type 'user-error)))))
+
+(ert-deftest tmuxel-test-sidebar-pick-up-and-drop ()
+  (tmuxel-test--with-server
+    (let ((alpha (tmuxel-test--session-id "alpha"))
+          (zeta (tmuxel-test--session-id "zeta"))
+          (a1 (tmuxel-test--target "alpha" 0))
+          (a2 (tmuxel-test--target "alpha" 1))
+          (a3 (tmuxel-test--target "alpha" 2))
+          (z1 (tmuxel-test--target "zeta" 0))
+          (tmuxel-sidebar--marked nil)
+          (tmuxel-sidebar--held nil))
+      (with-temp-buffer
+        (let ((rows (current-buffer)))
+          (dolist (row (list (list zeta " zeta") (list z1 " z1") (list alpha " alpha")
+                             (list a1 " a1") (list a2 " a2") (list a3 " a3")))
+            (tmuxel-sidebar--row (car row) nil (cdr row)))
+          (cl-flet ((on-row (n command &rest args)
+                      (with-current-buffer rows
+                        (goto-char (point-min))
+                        (forward-line n)
+                        (apply command args))))
+            ;; Mark a2 and a3, pick them up, drop them after z1.
+            (on-row 4 #'tmuxel-sidebar-mark)
+            (on-row 5 #'tmuxel-sidebar-mark)
+            (should (equal tmuxel-sidebar--marked (list a2 a3)))
+            (on-row 0 #'tmuxel-sidebar-pick-up)
+            (should (equal tmuxel-sidebar--held (list a2 a3)))
+            (should-not tmuxel-sidebar--marked)
+            (on-row 1 #'tmuxel-sidebar-drop)
+            (should-not tmuxel-sidebar--held)
+            (should (equal (tmuxel-test--names "zeta") '("z1" "a2" "a3")))
+            (should (equal (tmuxel-test--names "alpha") '("a1")))
+            ;; Mixed kinds cannot be held together.
+            (on-row 0 #'tmuxel-sidebar-mark)
+            (on-row 3 #'tmuxel-sidebar-mark)
+            (should-error (on-row 0 #'tmuxel-sidebar-pick-up) :type 'user-error)
+            (on-row 0 #'tmuxel-sidebar-unmark-all)
+            ;; A session dropped before another reorders the list.
+            (on-row 2 #'tmuxel-sidebar-pick-up)
+            (on-row 0 #'tmuxel-sidebar-drop-before)
+            (should (equal (tmuxel-test--session-names) '("alpha" "zeta")))
+            ;; M names the destination instead: a1 before zeta's first window.
+            (cl-letf (((symbol-function 'tmuxel-read-target) (lambda (&rest _) z1)))
+              (on-row 3 #'tmuxel-sidebar-move-to t))
+            (should (equal (tmuxel-test--names "zeta") '("a1" "z1" "a2" "a3")))
+            (should-not (tmuxel-test--session-id "alpha"))))))))
+
+(ert-deftest tmuxel-test-sidebar-kill-marked ()
+  (tmuxel-test--with-server
+    (let ((a2 (tmuxel-test--target "alpha" 1))
+          (a3 (tmuxel-test--target "alpha" 2))
+          (tmuxel-sidebar--marked nil))
+      (with-temp-buffer
+        (tmuxel-sidebar--row a2 nil '(" a2"))
+        (tmuxel-sidebar--row a3 nil '(" a3"))
+        (goto-char (point-min))
+        (tmuxel-sidebar-mark)
+        (tmuxel-sidebar-mark)
+        (tmuxel-sidebar-kill)
+        (should (equal (tmuxel-test--names "alpha") '("a1")))
+        (should-not tmuxel-sidebar--marked)))))
+
+(ert-deftest tmuxel-test-sidebar-marked-face ()
+  (let ((tmuxel-sidebar--marked '("$1:@2"))
+        (tmuxel-sidebar--held '("$1:@3")))
+    (with-temp-buffer
+      (tmuxel-sidebar--row "$1:@2" nil '(" a"))
+      (tmuxel-sidebar--row "$1:@3" nil '(" b"))
+      (tmuxel-sidebar--row "$1:@4" nil '(" c"))
+      (should (memq 'tmuxel-sidebar-marked (ensure-list (get-text-property 1 'face))))
+      (should (memq 'tmuxel-sidebar-held (ensure-list (get-text-property 4 'face))))
+      (should-not (get-text-property 7 'face)))))
+
+;;;; Editing the tree as text
+
+(defun tmuxel-test--edit-text ()
+  "Return the edit text of the test server's tree, without comments."
+  (replace-regexp-in-string
+   "  # .*" "" (with-temp-buffer
+                 (tmuxel-edit--render (tmuxel-edit--tree (tmuxel-snapshot)))
+                 (buffer-substring-no-properties (point-min) (point-max)))))
+
+(defun tmuxel-test--apply-edit (text)
+  "Apply edit TEXT to the test server's tree."
+  (let ((steps (tmuxel-edit-plan (tmuxel-edit--tree (tmuxel-snapshot))
+                                 (tmuxel-edit--parse text))))
+    (dolist (step steps) (funcall (cdr step)))
+    (mapcar #'car steps)))
+
+(ert-deftest tmuxel-test-edit-parse ()
+  (let ((tree (tmuxel-edit--parse
+               ";; a comment\nwork  $3\n  editor  @12  # nvim ~/src\n  logs  @14\n    api  %31  # npm\n    new pane\n\nfresh\n  shell\n")))
+    (should (equal (mapcar #'tmuxel-edit-node-name tree) '("work" "fresh")))
+    (should (equal (mapcar #'tmuxel-edit-node-id (tmuxel-edit-node-children (car tree)))
+                   '("@12" "@14")))
+    (let ((logs (cadr (tmuxel-edit-node-children (car tree)))))
+      (should (tmuxel-edit-node-listed logs))
+      (should (equal (mapcar #'tmuxel-edit-node-id (tmuxel-edit-node-children logs)) '("%31" nil))))
+    (should-not (tmuxel-edit-node-id (cadr tree))))
+  ;; Mistakes name their line.
+  (should-error (tmuxel-edit--parse "  orphan  @1\n") :type 'user-error)
+  (should-error (tmuxel-edit--parse "work  @12\n") :type 'user-error)
+  (should-error (tmuxel-edit--parse "a  $1\n  w  @1\nb  $1\n  v  @2\n") :type 'user-error)
+  (should (equal (condition-case err (tmuxel-edit--parse "a  $1\n    p  @1\n")
+                   (user-error (cadr err)))
+                 "Line 2: @1 is a window; indent it as one (session 0, window 2, pane 4)")))
+
+(ert-deftest tmuxel-test-edit-apply ()
+  (tmuxel-test--with-server
+    (should (equal (tmuxel-test--apply-edit (tmuxel-test--edit-text)) nil))
+    (let* ((text (tmuxel-test--edit-text))
+           (ids (mapcar (lambda (n) (tmuxel-test--tmux "display-message" "-p" "-t" (concat "alpha:" n)
+                                                       "#{window_id}"))
+                        '("a1" "a2" "a3")))
+           (zeta (tmuxel-test--session-id "zeta"))
+           (alpha (tmuxel-test--session-id "alpha"))
+           (z1 (tmuxel-test--tmux "display-message" "-p" "-t" "zeta:z1" "#{window_id}")))
+      (should (equal text (format "zeta  %s\n  z1  %s\nalpha  %s\n  a1  %s\n  a2  %s\n  a3  %s\n"
+                                  zeta z1 alpha (nth 0 ids) (nth 1 ids) (nth 2 ids))))
+      ;; Rename alpha, reorder its windows, move a2 to zeta, kill nothing,
+      ;; add a window, and put alpha first.
+      (tmuxel-test--apply-edit
+       (format "beta  %s\n  a3  %s\n  first  %s\n  extra\nzeta  %s\n  z1  %s\n  a2  %s\n"
+               alpha (nth 2 ids) (nth 0 ids) zeta z1 (nth 1 ids)))
+      (should (equal (tmuxel-test--session-names) '("beta" "zeta")))
+      (should (equal (tmuxel-test--names "beta") '("a3" "first" "extra")))
+      (should (equal (tmuxel-test--names "zeta") '("z1" "a2")))
+      ;; Kill a window; a new session made of moved windows keeps none of its own.
+      (tmuxel-test--apply-edit
+       (format "beta  %s\n  a3  %s\nzeta  %s\n  z1  %s\nnew\n  first  %s\n  a2  %s\n"
+               alpha (nth 2 ids) zeta z1 (nth 0 ids) (nth 1 ids)))
+      (should (equal (tmuxel-test--session-names) '("beta" "zeta" "new")))
+      (should (equal (tmuxel-test--names "new") '("first" "a2")))
+      (should (equal (tmuxel-test--names "beta") '("a3")))
+      ;; Deleting a session's line kills it.
+      (tmuxel-test--apply-edit
+       (format "beta  %s\n  a3  %s\nzeta  %s\n  z1  %s\n" alpha (nth 2 ids) zeta z1))
+      (should (equal (tmuxel-test--session-names) '("beta" "zeta")))
+      ;; A session left with no window is refused, and nothing happens.
+      (should-error (tmuxel-test--apply-edit (format "beta  %s\nzeta  %s\n  z1  %s\n  a3  %s\n"
+                                                     alpha zeta z1 (nth 2 ids)))
+                    :type 'user-error)
+      (should (equal (tmuxel-test--names "beta") '("a3"))))))
+
+(ert-deftest tmuxel-test-edit-panes ()
+  (tmuxel-test--with-server
+    (tmuxel-test--tmux "split-window" "-d" "-t" "alpha:a1")
+    (tmuxel-test--tmux "split-window" "-d" "-t" "alpha:a1")
+    (let* ((w (tmuxel-test--tmux "display-message" "-p" "-t" "alpha:a1" "#{window_id}"))
+           (panes (tmuxel-arrange-window-panes w))
+           (a2 (tmuxel-test--tmux "display-message" "-p" "-t" "alpha:a2" "#{window_id}"))
+           (a2-pane (tmuxel-test--tmux "display-message" "-p" "-t" "alpha:a2" "#{pane_id}"))
+           (line (lambda (id)
+                   (format "    %s  %s\n"
+                           (tmuxel-test--tmux "display-message" "-p" "-t" id "#{pane_title}") id)))
+           (text (tmuxel-test--edit-text)))
+      ;; a1's three panes have lines; a2's one pane does not.
+      (should (string-search (funcall line (car panes)) text))
+      (should-not (string-search a2-pane text))
+      ;; Swap a1's first two panes and title one, move the third to a2,
+      ;; and add a new pane to a2.
+      (let ((edited (string-replace
+                     (format "  a2  %s\n" a2)
+                     (format "  a2  %s\n    moved  %s\n    added\n" a2 (nth 2 panes))
+                     (string-replace
+                      (concat (funcall line (nth 0 panes)) (funcall line (nth 1 panes))
+                              (funcall line (nth 2 panes)))
+                      (concat (format "    top  %s\n" (nth 1 panes)) (funcall line (nth 0 panes)))
+                      text))))
+        (tmuxel-test--apply-edit edited))
+      (should (equal (tmuxel-arrange-window-panes w) (list (nth 1 panes) (nth 0 panes))))
+      (should (equal (tmuxel-test--tmux "display-message" "-p" "-t" (nth 1 panes) "#{pane_title}")
+                     "top"))
+      (let ((a2-panes (tmuxel-arrange-window-panes a2)))
+        (should (= (length a2-panes) 3))
+        (should (member (nth 2 panes) a2-panes))
+        (should (member a2-pane a2-panes))
+        (should (equal (tmuxel-test--tmux "display-message" "-p" "-t" (nth 2 panes) "#{pane_title}")
+                       "moved")))
+      ;; Emptying a window of its pane lines is refused.
+      (should-error
+       (tmuxel-test--apply-edit (replace-regexp-in-string "^    .*\n" "" (tmuxel-test--edit-text)))
+       :type 'user-error))))
+
+(ert-deftest tmuxel-test-edit-command ()
+  (tmuxel-test--with-server
+    (let ((before (window-buffer (selected-window))))
+      (with-current-buffer (tmuxel-edit)
+        (should (derived-mode-p 'tmuxel-edit-mode))
+        (should (eq (window-buffer (selected-window)) (current-buffer)))
+        (goto-char (point-min))
+        (re-search-forward "^alpha")
+        (replace-match "omega")
+        (tmuxel-edit-apply))
+      (should-not (get-buffer "*tmuxel-edit*"))
+      (should (eq (window-buffer (selected-window)) before))
+      (should (equal (tmuxel-test--session-names) '("zeta" "omega")))
+      ;; Nothing changed: it just ends.
+      (with-current-buffer (tmuxel-edit) (tmuxel-edit-apply))
+      (should-not (get-buffer "*tmuxel-edit*")))))
 
 (provide 'tmuxel-test)
 

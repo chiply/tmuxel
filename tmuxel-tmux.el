@@ -98,11 +98,17 @@ SPAWNED-BY is the pane id of the agent that opened this pane, and
 SPAWNED-NAME the name it gave it.  CMD-STATE (running, ok or failed),
 CMD, CMD-STATUS, CMD-STARTED and CMD-FINISHED describe the shell's
 current or last command, when a shell hook publishes them (see
-`tmuxel-command-options')."
+`tmuxel-command-options').  AGENT-MODEL, AGENT-EFFORT, AGENT-COST (US
+dollars, a string), AGENT-CTX (percent of the context window used),
+AGENT-SESSION (the agent's own session name) and AGENT-TASKS (a file
+listing its subagents and background commands) and AGENT-PROMPT-AT
+(when you last sent it a prompt) come from `tmuxel-agent-meta-options'."
   session-id session-name window-id window-index window-name
   id index command path title pid active width height host dead
   dead-status in-mode tty agent agent-name agent-at spawned-by spawned-name
-  cmd-state cmd cmd-status cmd-started cmd-finished)
+  cmd-state cmd cmd-status cmd-started cmd-finished
+  agent-model agent-effort agent-cost agent-ctx agent-session agent-tasks
+  agent-prompt-at)
 
 (cl-defstruct (tmuxel-client (:constructor tmuxel--make-client)
                              (:copier nil))
@@ -133,6 +139,29 @@ marks done as idle once you look at the window.")
 
 (defconst tmuxel-agent-time-option "@agent_state_at"
   "The pane user option holding when the agent state last changed.")
+
+(defconst tmuxel-agent-meta-options
+  '("@agent_model" "@agent_effort" "@agent_cost" "@agent_ctx" "@agent_session"
+    "@agent_tasks" "@agent_prompt_at")
+  "Pane user options describing a coding agent beyond its state.
+A status-line script sets the model, effort level, session cost,
+percent of the context window used and session name; a hook keeps
+@agent_tasks naming a JSON-lines file of the agent's subagents and
+background commands (see `tmuxel-sidebar-tasks'), and @agent_prompt_at
+when you last sent it a prompt: the sidebar lists the tasks of that
+prompt and any still running from before.")
+
+(defconst tmuxel-agent-tasks-time-option "@agent_tasks_at"
+  "The pane user option holding when the agent's task file last changed.
+The monitor subscribes to it, so a new subagent shows at once.")
+
+(defconst tmuxel-session-order-option "@tmuxel_session_order"
+  "The global option holding the order you gave sessions, as their ids.
+tmux keeps no order of its own; tmuxel lists sessions in this one
+under `tmuxel-sort-order' `index', the rest after them by id.")
+
+(defvar tmuxel--session-order nil
+  "Session ids in the order you gave them, from the last snapshot.")
 
 (defconst tmuxel-command-options
   '("@cmd_state" "@cmd" "@cmd_status" "@cmd_started" "@cmd_finished")
@@ -167,7 +196,7 @@ hook: preexec sets running, precmd sets ok or failed.")
     pane_active pane_width pane_height host_short pane_dead pane_dead_status
     pane_in_mode pane_tty ,tmuxel-agent-option ,tmuxel-agent-name-option
     ,tmuxel-agent-time-option @spawned_by @spawned_name
-    ,@tmuxel-command-options))
+    ,@tmuxel-command-options ,@tmuxel-agent-meta-options))
 
 (defconst tmuxel--client-fields
   '(client_name client_tty session_id session_name window_id client_flags
@@ -179,7 +208,8 @@ hook: preexec sets running, precmd sets ok or failed.")
    (list "list-sessions" "-F" (apply #'tmuxel--format "S" tmuxel--session-fields))
    (list "list-windows" "-a" "-F" (apply #'tmuxel--format "W" tmuxel--window-fields))
    (list "list-panes" "-a" "-F" (apply #'tmuxel--format "P" tmuxel--pane-fields))
-   (list "list-clients" "-F" (apply #'tmuxel--format "C" tmuxel--client-fields))))
+   (list "list-clients" "-F" (apply #'tmuxel--format "C" tmuxel--client-fields))
+   (list "display-message" "-p" (concat "O" tmuxel--sep "#{" tmuxel-session-order-option "}"))))
 
 ;;;; Running tmux
 
@@ -249,6 +279,10 @@ Signal `tmuxel-error' with tmux's message on failure."
   "Return non-nil when S is the tmux boolean \"1\"."
   (equal s "1"))
 
+(defun tmuxel--nonempty (s)
+  "Return S, or nil when it is empty."
+  (and s (not (string-empty-p s)) s))
+
 (defun tmuxel--parse-line (line)
   "Parse one tagged LINE of list output into a record, or nil."
   (pcase (split-string line tmuxel--sep)
@@ -277,7 +311,8 @@ Signal `tmuxel-error' with tmux's message on failure."
     (`("P" ,sid ,sname ,wid ,windex ,wname ,id ,index ,command ,path ,title
        ,pid ,active ,width ,height ,host ,dead ,dead-status ,in-mode ,tty ,agent
        ,agent-name ,agent-at ,spawned-by ,spawned-name
-       ,cmd-state ,cmd ,cmd-status ,cmd-started ,cmd-finished)
+       ,cmd-state ,cmd ,cmd-status ,cmd-started ,cmd-finished
+       ,model ,effort ,cost ,ctx ,session ,tasks ,prompt-at)
      (tmuxel--make-pane
       :session-id sid :session-name sname :window-id wid
       :window-index (tmuxel--int windex) :window-name wname :id id
@@ -295,7 +330,15 @@ Signal `tmuxel-error' with tmux's message on failure."
       :cmd (and (not (string-empty-p cmd)) cmd)
       :cmd-status (tmuxel--int cmd-status)
       :cmd-started (tmuxel--int cmd-started)
-      :cmd-finished (tmuxel--int cmd-finished)))
+      :cmd-finished (tmuxel--int cmd-finished)
+      :agent-model (tmuxel--nonempty model)
+      :agent-effort (tmuxel--nonempty effort)
+      :agent-cost (tmuxel--nonempty cost)
+      :agent-ctx (tmuxel--int ctx)
+      :agent-session (tmuxel--nonempty session)
+      :agent-tasks (tmuxel--nonempty tasks)
+      :agent-prompt-at (tmuxel--int prompt-at)))
+    (`("O" ,order) (cons 'order (split-string order " " t)))
     (`("C" ,name ,tty ,sid ,sname ,wid ,flags ,pid)
      (tmuxel--make-client :name name :tty tty :session-id sid
                           :session-name sname :window-id wid :flags flags
@@ -307,6 +350,7 @@ Signal `tmuxel-error' with tmux's message on failure."
     (dolist (line lines)
       (let ((rec (tmuxel--parse-line line)))
         (cond
+         ((eq (car-safe rec) 'order) (setq tmuxel--session-order (cdr rec)))
          ((tmuxel-session-p rec)
           (if (tmuxel-helper-name-p (tmuxel-session-name rec))
               (push rec helpers)
@@ -350,7 +394,9 @@ With no server running, return an empty snapshot."
         (t (string< na nb))))
 
 (defun tmuxel--sort-sessions (sessions)
-  "Sort SESSIONS per `tmuxel-sort-order'."
+  "Sort SESSIONS per `tmuxel-sort-order'.
+Under `index', sessions you ordered (`tmuxel-set-session-order') come
+first in that order."
   (pcase tmuxel-sort-order
     ('name (seq-sort-by #'tmuxel-session-name #'string< sessions))
     ('time (seq-sort (lambda (a b)
@@ -358,8 +404,16 @@ With no server running, return an empty snapshot."
                         (tmuxel-session-activity a) (tmuxel-session-activity b)
                         (tmuxel-session-name a) (tmuxel-session-name b)))
                      sessions))
-    (_ (seq-sort-by (lambda (s) (tmuxel--id-number (tmuxel-session-id s)))
+    (_ (seq-sort-by (lambda (s)
+                      (let ((pos (seq-position tmuxel--session-order (tmuxel-session-id s))))
+                        ;; Ordered sessions first, the rest after by id.
+                        (if pos (- pos 1000000) (tmuxel--id-number (tmuxel-session-id s)))))
                     #'< sessions))))
+
+(defun tmuxel-set-session-order (ids)
+  "Make IDS, session ids, the order tmuxel lists sessions in."
+  (setq tmuxel--session-order ids)
+  (tmuxel--call "set-option" "-g" tmuxel-session-order-option (string-join ids " ")))
 
 (defun tmuxel--sort-windows (windows)
   "Sort WINDOWS of one session per `tmuxel-sort-order'."

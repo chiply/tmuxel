@@ -27,6 +27,7 @@ tmux:
 - [Install](#install)
 - [The tree](#the-tree)
 - [Commands](#commands)
+- [The sidebar](#the-sidebar)
 - [Bridging Emacs and tmux](#bridging-emacs-and-tmux)
   - [Windows in `consult-buffer`](#windows-in-consult-buffer)
   - [Sending code to a pane](#sending-code-to-a-pane)
@@ -161,6 +162,139 @@ window. With `C-u`, they prompt instead.
 Not on the map, for your own bindings: `tmuxel-send-region`,
 `tmuxel-send-line`, `tmuxel-send-buffer`, `tmuxel-swap-window`,
 `tmuxel-kill-ring-mode`.
+
+## The sidebar
+
+`M-x tmuxel-sidebar` toggles a side window with two sections. **agents**
+lists every coding agent in a pane. **tmux** lists every session, window
+and pane, each with a status. A bar in the first column marks the rows
+Emacs shows: a heavy one for the window you are in, a light one for any
+other tmuxel buffer on screen.
+
+Each agent takes up to three lines: its name; its state, how long it
+has been in that state, its model and effort level; its session cost
+and how much of its context window it has used (amber past 75%, red
+past 90%). Its subagents and background commands are nested under it
+while they run, and for `tmuxel-sidebar-task-linger` seconds after.
+
+The states use your theme's signal colours. `blocked` inherits `error`,
+`done` inherits `success`, `working` inherits `warning` and `idle`
+inherits `shadow`, so they read as red, green, yellow and grey on a
+plain frame and as the theme's own hues elsewhere.
+
+| key | does |
+|---|---|
+| `RET`, `o` | open the row (in another window with `o`); on a subagent, follow its transcript; on a background command, follow its output |
+| `TAB`, `S-TAB` | fold the session or window, fold everything |
+| `c`, `C` | new window in the session at point (opened), new session |
+| `r` | rename the session or window; set a pane's title |
+| `D` | kill the session, window or pane, or every marked row (asks first) |
+| `\|`, `_` | split the window or pane side by side, top and bottom |
+| `m`, `u`, `U` | mark the row, unmark it, unmark everything |
+| `w`, `y`, `Y` | pick up the marked rows or the row at point; drop them after the row at point, or before it |
+| `M` | move the marked rows or the row at point next to a row you name (before it with `C-u`) |
+| `<`, `>` | move the window earlier or later in its session; on a session, in the list |
+| `e`, `C-x C-q` | edit the whole tree as text (`tmuxel-edit`) |
+| `s` | swap the window or pane with another |
+| `b`, `z` | break the pane out into its own window, toggle zoom |
+| `x`, `v`, `R` | send a line of text, show the scrollback, respawn |
+| `.` | every action for the row (`tmuxel-actions`) |
+| `a`, `g`, `?` | jump to the agent that wants you, refresh, list these keys |
+
+Subagent and background command rows are read-only: tmux actions on
+them say so.
+
+### Rearranging
+
+The sidebar doubles as a structural editor. Pick up a row with `w`,
+move to where it should go, and drop it with `y` (after that row) or
+`Y` (before it):
+
+- a **window** lands exactly there, in whichever session that row is
+  in; dropped on a session row it goes at that session's end (or, with
+  `Y`, its start);
+- a **pane** joins the window of the row you drop it on; dropped on a
+  session row it becomes a window of its own there;
+- a **session** takes that place in the list.
+
+Mark several rows of one kind with `m` first and `w` picks them all
+up, keeping their order; `D` kills them all. `M` does the same as a
+drop, with the destination named in the minibuffer instead.
+
+tmux keeps no order of sessions, so tmuxel stores the one you give in
+the global option `@tmuxel_session_order` and lists sessions in it
+while `tmuxel-sort-order` is `index` (the default). Sessions it does not
+know about yet come after, by id.
+
+### Editing the tree as text
+
+`e` (or `M-x tmuxel-edit`) turns the tree into indented lines of text,
+the way `wdired` turns a directory listing into an editable buffer:
+
+```
+work  $3
+  editor  @12  # nvim ~/src/app
+  server  @14  # npm ~/src/app
+    api  %31  # npm ~/src/app
+    logs  %32  # tail ~/src/app
+notes  $5
+  journal  @20  # nvim ~/notes
+```
+
+Sessions sit at column 0, windows at 2, panes at 4; a window's panes
+get lines only when it has more than one. The id at the end of a line
+is how tmuxel tells lines apart, and the comment after it says what is
+running. Then edit:
+
+| to | do this |
+|---|---|
+| rename a session or window, or set a pane's title | change its name |
+| reorder sessions, windows or panes | move lines (`M-<up>` and `M-<down>` take the lines under one along) |
+| move a window to another session, or a pane to another window | move its line under the other one |
+| kill a session, window or pane | delete its line |
+| create a session, window or pane (a split) | add a line with no id |
+| link a window into a second session | copy its line, id and all, under that session |
+
+`C-c C-c` shows the plan, the tmux steps your edit amounts to, and
+carries it out once you say yes; `C-c C-k` throws the edit away. A line
+that does not make sense (a window above every session, a session or
+window left with nothing in it) is refused before anything happens,
+naming the line. If tmux changed while you were editing, you are asked
+before anything is applied.
+
+### What feeds the agents section
+
+Pane user options carry everything, so any agent can publish them:
+
+| option | set by | holds |
+|---|---|---|
+| `@agent_state` | a hook on each state change | `working`, `blocked`, `done`, `idle` |
+| `@agent_state_at` | the same hook | epoch seconds of the change |
+| `@agent_model`, `@agent_effort` | a status-line script | e.g. `Opus 5.5`, `xhigh` |
+| `@agent_cost`, `@agent_ctx` | the status-line script | session cost in dollars, percent of the context window used |
+| `@agent_session` | the status-line script | the agent's own session name |
+| `@agent_tasks`, `@agent_tasks_at` | a hook on subagent and tool events | a JSON-lines file of subagents and background commands, and when it changed |
+
+Each line of the `@agent_tasks` file is an object with `id` and `kind`
+(`agent`, `bash` or `monitor`) and any of `status` (`running`, `done`,
+`failed`, `stopped`), `desc`, `type`, `cmd`, `path`, `at` and `end`; a
+later line with the same `id` updates the task. For Claude Code, `path`
+is the subagent's transcript, which has a `.meta.json` beside it, or the
+background command's output file, which ends with
+`[exited with code N]`. Agents in a known program
+(`tmuxel-sidebar-agent-programs`) that publish nothing are still listed,
+as "state unknown".
+
+To show more on an agent's row, add a function to
+`tmuxel-sidebar-agent-functions`. It is called with the agent's pane (a
+`tmuxel-pane`) and returns a string, or nil. The string goes on the
+row's third line, after the cost and context use. For example, to show
+the agent's working directory:
+
+```elisp
+(add-hook 'tmuxel-sidebar-agent-functions
+          (lambda (pane) (abbreviate-file-name (tmuxel-pane-path pane))))
+```
 
 ## Bridging Emacs and tmux
 
@@ -386,6 +520,13 @@ Each is covered by its own test (`make test-backends`).
 | `tmuxel-annotation-title` | pane titles |
 | `tmuxel-preview-border` | pane borders in previews |
 | `tmuxel-drift` | the lighter while a buffer has drifted |
+| `tmuxel-agent-blocked`, `-done`, `-working`, `-idle` | agent states (inherit `error`, `success`, `warning`, `shadow`) |
+| `tmuxel-sidebar-shown` | the sidebar's bar on rows Emacs shows |
+| `tmuxel-sidebar-marked`, `tmuxel-sidebar-held` | rows you marked, rows you picked up (inherit `match`, `region`) |
+| `tmuxel-edit-id`, `tmuxel-edit-session` | ids and comments, and session names, in `tmuxel-edit` |
+| `tmuxel-sidebar-model` | an agent's model in the sidebar |
+| `tmuxel-sidebar-tight`, `tmuxel-sidebar-full` | context use past 75% and 90% |
+| `tmuxel-transcript-prompt`, `-tool`, `-result`, `-error` | a followed subagent transcript |
 
 ## Development
 

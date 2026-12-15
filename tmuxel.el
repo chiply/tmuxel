@@ -81,6 +81,8 @@
 (require 'tmuxel-annotate)
 (require 'tmuxel-read)
 (require 'tmuxel-actions)
+(require 'tmuxel-arrange)
+(require 'tmuxel-edit)
 (require 'tmuxel-embark)
 (require 'tmuxel-send)
 (require 'tmuxel-capture)
