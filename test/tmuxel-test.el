@@ -715,7 +715,7 @@ The defaults come last: of repeated keywords the first one counts."
                        '("%9")))
         (with-temp-buffer
           (tmuxel-sidebar--insert-agent (car (tmuxel-sidebar-agents snap)) 0)
-          (should (string-match-p "^ ◇ ✳ Fix the parser +s:1\n   state unknown · claude · 2h\n\\'"
+          (should (string-match-p "^   [◇∙?] ✳ Fix the parser +s:1\n     state unknown · claude · 2h\n\\'"
                                   (buffer-substring-no-properties (point-min) (point-max)))))))
     ;; Window and session roll-ups.
     (should (eq (tmuxel-sidebar--most-urgent '(idle serving failed running)) 'failed))
@@ -760,20 +760,20 @@ The defaults come last: of repeated keywords the first one counts."
           (let ((tmuxel-agent-counts (tmuxel-agent--count snap)))
             (tmuxel-sidebar--render snap))
           (let ((text (buffer-substring-no-properties (point-min) (point-max))))
-            (should (string-match-p "^ agents +1 blocked 1 done 1 working$" text))
-            (should (string-match-p "^ ✓ z1 +zeta:0$" text))
-            (should (string-match-p "^ ● a1 +alpha:0$" text))
-            (should (string-match-p "^   working 2m · claude$" text))
-            (should (string-match-p "^   ↳ ◆ reviewer +alpha:1$" text))
-            (should (string-match-p "^ tmux +2 sessions$" text))
+            (should (string-match-p "^ ▼ agents +1 blocked 1 done 1 working$" text))
+            (should (string-match-p "^   ✓ z1 +zeta:0$" text))
+            (should (string-match-p "^ ▼ ● a1 +alpha:0$" text))
+            (should (string-match-p "^     working 2m · claude$" text))
+            (should (string-match-p "^   ↳   ◆ reviewer +alpha:1$" text))
+            (should (string-match-p "^ ▼ tmux +2 sessions$" text))
             ;; Sessions roll up their most urgent window.
-            (should (string-match-p "^ ▾ ✓ zeta +1 window$" text))
-            (should (string-match-p "^ ▾ ◆ alpha +3 windows$" text))
+            (should (string-match-p "^ ▼ ✓ zeta +1 window$" text))
+            (should (string-match-p "^ ▼ ◆ alpha +3 windows$" text))
             ;; One-pane windows are one row; the agent's state is theirs.
             (should (string-match-p "^     0 ✓ z1 +z1 · done$" text))
             (should (string-match-p "^     1 ◆ a2 +reviewer · blocked$" text))
             ;; A window with panes folds out into them.
-            (should (string-match-p "^   ▾ 2 ● a3 +2 panes$" text))
+            (should (string-match-p "^   ▼ 2 ● a3 +2 panes$" text))
             ;; Without the probe, the command is tmux's pane_current_command.
             (should (string-match-p "^       1 ● sleep$" text)))
           ;; Rows: agents first, then sessions, windows and panes.
@@ -791,16 +791,16 @@ The defaults come last: of repeated keywords the first one counts."
             (goto-char (point-min))
             (re-search-forward "● sleep$")
             (should (equal (tmuxel-sidebar--fold-id) a3-wid))
-            (puthash a3-wid t tmuxel-sidebar--folded)
+            (puthash a3-wid 'folded tmuxel-sidebar--folded)
             (erase-buffer)
             (tmuxel-sidebar--render snap)
-            (should (string-match-p "^   ▸ 2 ● a3 +2 panes$" (buffer-string)))
+            (should (string-match-p "^   ▶ 2 ● a3 +2 panes$" (buffer-string)))
             (should-not (string-match-p "● sleep$" (buffer-string)))
             ;; Folding a session hides its windows.
-            (puthash (tmuxel-test--session-id "alpha") t tmuxel-sidebar--folded)
+            (puthash (tmuxel-test--session-id "alpha") 'folded tmuxel-sidebar--folded)
             (erase-buffer)
             (tmuxel-sidebar--render snap)
-            (should (string-match-p "^ ▸ ◆ alpha" (buffer-string)))
+            (should (string-match-p "^ ▶ ◆ alpha" (buffer-string)))
             (should-not (string-match-p "^     1 ◆ a2" (buffer-string)))
             (clrhash tmuxel-sidebar--folded)
             (erase-buffer)
@@ -811,6 +811,100 @@ The defaults come last: of repeated keywords the first one counts."
             (should (equal (buffer-local-value 'tmuxel--home buf)
                            (cons (tmuxel-test--session-id "alpha")
                                  (tmuxel-test--window-id "alpha" 0))))))))))
+
+(ert-deftest tmuxel-test-sidebar-folding-and-icons ()
+  (tmuxel-test--with-server
+    (let* ((a1 (tmuxel-test--target "alpha" 0))
+           (a2 (tmuxel-test--target "alpha" 1))
+           (parent (tmuxel-test--pane-of a1))
+           (child (tmuxel-test--pane-of a2))
+           (tmuxel-sidebar--probe nil)
+           (tmuxel-sidebar--folded (make-hash-table :test #'equal))
+           (tmuxel-sidebar-initially-folded nil)
+           (tmuxel-icon-functions nil))
+      (tmuxel-test--tmux "set-option" "-p" "-t" parent tmuxel-agent-option "working")
+      (tmuxel-test--tmux "set-option" "-p" "-t" child tmuxel-agent-option "blocked")
+      (tmuxel-test--tmux "set-option" "-p" "-t" child "@spawned_by" parent)
+      (let ((pane (tmuxel-test--tmux "split-window" "-d" "-P" "-F" "#{pane_id}"
+                                     "-t" (tmuxel-test--target "alpha" 2) "exec sleep 300")))
+        (should (tmuxel-test--wait
+                 (lambda () (equal (tmuxel-test--tmux "display-message" "-p" "-t" pane
+                                                      "#{pane_current_command}")
+                                   "sleep")))))
+      (let* ((snap (tmuxel-snapshot))
+             (tmuxel-agent-counts (tmuxel-agent--count snap))
+             (render (lambda ()
+                       (with-temp-buffer
+                         (tmuxel-sidebar--render snap)
+                         (buffer-substring-no-properties (point-min) (point-max))))))
+        ;; What starts folded: the tmux section, and an agent's tasks.
+        (let ((tmuxel-sidebar-initially-folded '(tmux agent)))
+          (let ((text (funcall render)))
+            (should (string-match-p "^ ▶ tmux +[0-9]+ sessions$" text))
+            (should-not (string-match-p "alpha" (replace-regexp-in-string "alpha:[0-9]" "" text)))
+            ;; The folded agent counts what it hides; its child is hidden.
+            (should (string-match-p "^ ▶ ● a1 +alpha:0$" text))
+            (should (string-match-p "^     1 agent$" text))
+            (should-not (string-match-p "blocked$" text)))
+          ;; Unfolding by hand wins over the default.
+          (puthash 'tmux 'open tmuxel-sidebar--folded)
+          (should (string-match-p "^ ▼ tmux" (funcall render)))
+          (clrhash tmuxel-sidebar--folded))
+        ;; Icons from `tmuxel-icon-functions', in the status face's colour.
+        (let ((tmuxel-icon-functions
+               (list (lambda (kind object)
+                       (pcase kind
+                         ('session (concat "S" (tmuxel-session-name object)))
+                         ('window "W")
+                         ('pane "P"))))))
+          (should (string-match-p "^ ▼ ◆ Salpha alpha +3 windows$" (funcall render)))
+          (should (string-match-p "^     1 ◆ P a2 " (funcall render)))
+          (should (string-match-p "^   ▼ 2 ● W a3 +2 panes$" (funcall render)))
+          (let ((cands (tmuxel-candidates snap '(window pane))))
+            (should (equal (tmuxel-candidate-icon (car cands)) "W"))
+            (should (equal (tmuxel-candidate-icon
+                            (cdr (get-text-property 0 'multi-category (car cands))))
+                           "W"))
+            (should (string-match-p "P " (get-text-property
+                                          0 'tmuxel-display
+                                          (seq-find (lambda (c) (eq (car (get-text-property 0 'multi-category c))
+                                                                    'tmuxel-pane))
+                                                    cands))))))
+        (should-not (tmuxel-candidate-icon (car (tmuxel-candidates snap '(window)))))
+        ;; Levels, in the sidebar buffer itself.
+        (let ((buffer (get-buffer-create tmuxel-sidebar-buffer-name)))
+          (unwind-protect
+              (with-current-buffer buffer
+                (setq tmuxel-sidebar--snap snap)
+                (puthash "$999" 'folded tmuxel-sidebar--folded)
+                (tmuxel-sidebar--redraw snap)
+                ;; A node tmux no longer has is forgotten.
+                (should-not (gethash "$999" tmuxel-sidebar--folded))
+                (should (= (tmuxel-sidebar--level) 3))
+                (tmuxel-sidebar-cycle-levels)
+                (should (= (tmuxel-sidebar--level) 1))
+                (should (string-match-p "^ ▶ ◆ alpha" (buffer-string)))
+                (should (string-match-p "^ ▶ ● a1" (buffer-string)))
+                (tmuxel-sidebar-cycle-levels)
+                (should (= (tmuxel-sidebar--level) 2))
+                (should (string-match-p "^   ▶ 2 ● a3 +2 panes$" (buffer-string)))
+                (should-not (string-match-p "● sleep$" (buffer-string)))
+                (tmuxel-sidebar-show-level 3)
+                (should (string-match-p "● sleep$" (buffer-string)))
+                ;; ^ climbs from a pane to its window, then its session.
+                (goto-char (point-min))
+                (re-search-forward "● sleep$")
+                (tmuxel-sidebar-up)
+                (should (looking-at "   ▼ 2 "))
+                (tmuxel-sidebar-up)
+                (should (looking-at " ▼ ◆ alpha"))
+                ;; TAB on a section heading folds it.
+                (goto-char (point-min))
+                (search-forward "tmux")
+                (tmuxel-sidebar-toggle)
+                (should (looking-at " ▶ tmux"))
+                (should-not (string-match-p "● sleep$" (buffer-string))))
+            (kill-buffer buffer)))))))
 
 (ert-deftest tmuxel-test-sidebar-redraw ()
   (tmuxel-test--with-server
@@ -852,7 +946,7 @@ The defaults come last: of repeated keywords the first one counts."
               ;; A new session appears, below: nothing moves.
               (tmuxel-test--tmux "new-session" "-d" "-s" "beta")
               (tmuxel-sidebar--redraw (tmuxel-snapshot))
-              (should (string-match-p "^ ▾ . beta" (with-current-buffer buf (buffer-string))))
+              (should (string-match-p "^ ▼ . beta" (with-current-buffer buf (buffer-string))))
               (should (equal (funcall on-a2) (list a2 (1+ line) 6))))
             ;; On a heading, which belongs to no row: the same line.
             (with-current-buffer buf (set-window-point side (point-min)))
@@ -930,9 +1024,9 @@ The defaults come last: of repeated keywords the first one counts."
       (let ((text (buffer-substring-no-properties (point-min) (point-max))))
         ;; The agent's own session name labels it; the model loses its
         ;; parenthetical; cost and context use get a line of their own.
-        (should (string-match-p "^ ● parser-fix +s:1\n" text))
-        (should (string-match-p "^   working 3m · Opus 5\\.5 xhigh\n" text))
-        (should (string-match-p "^   \\$4\\.12 · ctx 92%\n\\'" text)))
+        (should (string-match-p "^   ● parser-fix +s:1\n" text))
+        (should (string-match-p "^     working 3m · Opus 5\\.5 xhigh\n" text))
+        (should (string-match-p "^     \\$4\\.12 · ctx 92%\n\\'" text)))
       (goto-char (point-min))
       (search-forward "ctx 92%")
       (should (eq (get-text-property (1- (point)) 'face) 'tmuxel-sidebar-full)))))
@@ -950,13 +1044,13 @@ The defaults come last: of repeated keywords the first one counts."
     (with-temp-buffer
       (tmuxel-sidebar--insert-agent (list pane) 0)
       ;; Added after the cost; nil, "" and errors add nothing.
-      (should (string-match-p "^   \\$1\\.00 · \\+3 −1 in %7\n\\'"
+      (should (string-match-p "^     \\$1\\.00 · \\+3 −1 in %7\n\\'"
                               (buffer-substring-no-properties (point-min) (point-max)))))
     ;; No cost or context: the line is theirs alone.
     (setf (tmuxel-pane-agent-cost pane) nil)
     (with-temp-buffer
       (tmuxel-sidebar--insert-agent (list pane) 0)
-      (should (string-match-p "^   \\+3 −1 in %7\n\\'"
+      (should (string-match-p "^     \\+3 −1 in %7\n\\'"
                               (buffer-substring-no-properties (point-min) (point-max)))))))
 
 (ert-deftest tmuxel-test-sidebar-tasks ()

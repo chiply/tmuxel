@@ -126,7 +126,8 @@ summary instead."
              (windows (tmuxel-snapshot-session-windows snap sid)))
         (when (memq 'session kinds)
           (push (tmuxel--candidate sname 'tmuxel-session sid s
-                                   (concat session-mark sname) heading)
+                                   (concat session-mark (tmuxel--icon-prefix 'session s) sname)
+                                   heading)
                 cands))
         (when (or (memq 'window kinds) (memq 'pane kinds))
           (cl-loop
@@ -142,7 +143,8 @@ summary instead."
                     (format "%s:%d %s%s" sname (tmuxel-window-index w)
                             (tmuxel-window-name w) (tmuxel--window-title-suffix w))
                     'tmuxel-window (tmuxel-window-target w) w
-                    (format "%s%d: %s" branch (tmuxel-window-index w)
+                    (format "%s%d: %s%s" branch (tmuxel-window-index w)
+                            (tmuxel--icon-prefix 'window w)
                             (tmuxel--window-label w))
                     heading)
                    cands))
@@ -158,12 +160,26 @@ summary instead."
                                   (if (string-empty-p title) ""
                                     (format ": \"%s\"" title))))
                         'tmuxel-pane (tmuxel-pane-target p) p
-                        (format "%s%s%d: %s%s" stem (if pmore branch-mid branch-end)
-                                (tmuxel-pane-index p) (tmuxel-pane-command p)
+                        (format "%s%s%d: %s%s%s" stem (if pmore branch-mid branch-end)
+                                (tmuxel-pane-index p) (tmuxel--icon-prefix 'pane p)
+                                (tmuxel-pane-command p)
                                 (if (tmuxel-pane-active p) "*" ""))
                         heading)
                  cands)))))))
     (nreverse cands)))
+
+(defun tmuxel-candidate-icon (cand)
+  "Return the icon of candidate CAND, or nil; see `tmuxel-icon'.
+CAND is one of tmuxel's candidates, or the target of a
+`multi-category' tmuxel set: both carry their tmux record.  Icons
+are not part of a candidate's text, so they do not get in the way of
+matching or history; this is for showing one beside a candidate, as
+icon packages for completion do (see the README)."
+  (let ((record (and (stringp cand) (> (length cand) 0)
+                     (get-text-property 0 'tmuxel cand))))
+    (cond ((tmuxel-session-p record) (tmuxel-icon 'session record))
+          ((tmuxel-window-p record) (tmuxel-icon 'window record))
+          ((tmuxel-pane-p record) (tmuxel-icon 'pane record)))))
 
 (defun tmuxel-candidate-target (cand)
   "Return the canonical target of candidate CAND (with its record).

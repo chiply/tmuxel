@@ -39,6 +39,7 @@ tmux:
 - [Actions](#actions)
 - [What each VOMPECCC package adds](#what-each-vompeccc-package-adds)
 - [Terminal backends](#terminal-backends)
+- [Icons](#icons)
 - [Customization](#customization)
 - [Faces](#faces)
 - [Development](#development)
@@ -185,7 +186,9 @@ plain frame and as the theme's own hues elsewhere.
 | key | does |
 |---|---|
 | `RET`, `o` | open the row (in another window with `o`); on a subagent, follow its transcript; on a background command, follow its output |
-| `TAB`, `S-TAB` | fold the session or window, fold everything |
+| `TAB` | fold or unfold the section, session, window or agent at point (on a pane, its window) |
+| `S-TAB`, `1` `2` `3` | fold the whole tree to a level: sessions and agents, windows, everything |
+| `^` | go to the row this one is under |
 | `c`, `C` | new window in the session at point (opened), new session |
 | `r` | rename the session or window; set a pane's title |
 | `D` | kill the session, window or pane, or every marked row (asks first) |
@@ -203,6 +206,27 @@ plain frame and as the theme's own hues elsewhere.
 
 Subagent and background command rows are read-only: tmux actions on
 them say so.
+
+### Folding
+
+Both sections (agents and tmux), every session, every window with
+more than one pane and every agent with subagents or background
+commands fold. `TAB` folds the one at point; a folded row keeps its
+most urgent state, and a folded agent counts what it hides
+("2 tasks · 1 agent"). `S-TAB` steps the tree through three levels,
+as Magit's do: 1 shows sessions and agents, 2 adds windows, 3 shows
+everything; `1`, `2` and `3` go straight to one.
+
+What starts folded is `tmuxel-sidebar-initially-folded`: a list of
+`agents`, `tmux`, `session`, `window` and `agent`, or a function. To
+keep the tmux tree closed until you open it:
+
+```elisp
+(setq tmuxel-sidebar-initially-folded '(tmux))
+```
+
+What you fold or unfold yourself stays that way, across refreshes,
+until the session, window or pane goes away.
 
 ### Rearranging
 
@@ -448,6 +472,51 @@ takes the first installed of:
 | term | built in, always available |
 
 Each is covered by its own test (`make test-backends`).
+
+## Icons
+
+tmuxel draws its icons from `tmuxel-icons`: a few Unicode symbols, each
+with an ASCII fallback. Only a symbol that keeps its line as high as
+plain text is used, measured in your font, regular and bold, so rows
+never jump.
+
+For an icon font, put a function on `tmuxel-icon-functions`. It is
+called with a KIND and an OBJECT and returns a string or nil; nil
+leaves the kind to `tmuxel-icons`. Besides the status kinds and fold
+markers, there are `session`, `window`, `pane`, `agent-pane` and
+`task`, each with its record; the sidebar and tmuxel's own prompts
+draw those, and with nothing on the hook they draw nothing. For
+example, with [nerd-icons](https://github.com/rainstormstudio/nerd-icons.el):
+
+```elisp
+(defun my-tmuxel-icon (kind object)
+  (pcase kind
+    ('session (nerd-icons-codicon "nf-cod-terminal_tmux"))
+    ('agent-pane (nerd-icons-mdicon "nf-md-robot"))
+    ((or 'window 'pane)
+     (pcase (if (tmuxel-window-p object) (tmuxel-window-command object)
+              (tmuxel-pane-command object))
+       ("nvim" (nerd-icons-devicon "nf-dev-vim"))
+       ("python3" (nerd-icons-devicon "nf-dev-python"))))))
+
+(add-hook 'tmuxel-icon-functions #'my-tmuxel-icon)
+```
+
+A status icon takes its state's face, so an icon font's glyph keeps
+the theme's colours. `tmuxel-candidate-icon` gives a candidate's icon
+for completion UIs: icons stay out of the candidate's text, so they
+never get in the way of matching. With Marginalia and
+[nerd-icons-completion](https://github.com/rainstormstudio/nerd-icons-completion),
+which also covers `consult-buffer`:
+
+```elisp
+(cl-defmethod nerd-icons-completion-get-icon (cand (_cat (eql 'tmuxel-window)))
+  (concat (or (tmuxel-candidate-icon cand) "") " "))
+;; and the same for `tmuxel-session' and `tmuxel-pane'
+```
+
+(with `all-the-icons-completion`, the method is
+`all-the-icons-completion-get-icon`).
 
 ## Customization
 

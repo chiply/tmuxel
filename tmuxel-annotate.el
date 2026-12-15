@@ -111,22 +111,74 @@ A plist: :commands maps a tty to its foreground command line, and
                    ((< secs 86400) (format "%dh ago" (/ secs 3600)))
                    (t (format "%dd ago" (/ secs 86400))))))))
 
+;;;; Icons
+
+(defcustom tmuxel-icons
+  '((fold-open "▼" "v") (fold-closed "▶" ">") (branch "↳" ">")
+    (blocked "◆" "!") (failed "✗" "x") (done "✓" "+")
+    (bell "⚑" "■" "!") (working "●" "*") (running "●" "*")
+    (agent "◇" "∙" "?") (serving "◉" "♦" "@") (activity "•" ".")
+    (ok "✓" "+") (idle "○" "-"))
+  "The built-in icons: (KIND CANDIDATE...).
+The first candidate that keeps its line as high as plain text is
+used (see `tmuxel--glyph'); the last should be ASCII.  KIND is a
+status kind (`blocked', `failed', `done', `bell', `working',
+`running', `agent', `serving', `activity', `ok', `idle'), a fold
+marker (`fold-open', `fold-closed') or `branch', which leads a
+subagent's row.  Kinds without an entry, such as `session', get no
+icon unless `tmuxel-icon-functions' gives one."
+  :type '(alist :key-type symbol :value-type (repeat string))
+  :group 'tmuxel)
+
+(defcustom tmuxel-icon-functions nil
+  "Functions that give icons, tried in order before `tmuxel-icons'.
+Each is called with KIND and OBJECT and returns a string or nil;
+the first string is used.  KIND is one of `tmuxel-icons' kinds, with
+OBJECT nil, or one of these, with OBJECT what it names:
+
+  `session'  a `tmuxel-session'
+  `window'   a `tmuxel-window' (its COMMAND is its active pane's)
+  `pane'     a `tmuxel-pane'; also stands for a one-pane window
+  `agent-pane' the `tmuxel-pane' a coding agent runs in
+  `task'     a subagent or background command: a plist with :kind
+             \"agent\" or \"bash\" (see `tmuxel-sidebar-tasks')
+
+A function that knows nothing of KIND returns nil.  This is the place
+for an icon font: with nothing here, tmuxel draws only `tmuxel-icons'.
+An error in a function counts as nil."
+  :type 'hook
+  :group 'tmuxel)
+
+(defun tmuxel-icon (kind &optional object)
+  "Return the icon of KIND for OBJECT, a fresh string, or nil.
+See `tmuxel-icon-functions' and `tmuxel-icons'."
+  (when-let* ((icon (or (seq-some (lambda (f) (ignore-errors (funcall f kind object)))
+                                  tmuxel-icon-functions)
+                        (when-let* ((candidates (cdr (assq kind tmuxel-icons))))
+                          (apply #'tmuxel--glyph candidates))))
+              ((not (string-empty-p icon))))
+    (tmuxel--steady (copy-sequence icon))))
+
+(defun tmuxel--icon-prefix (kind object)
+  "Return the icon of KIND for OBJECT and a space, or \"\" without one."
+  (if-let* ((icon (tmuxel-icon kind object))) (concat icon " ") ""))
+
 ;;;; Glyphs
 
 (defvar tmuxel--glyph-cache (make-hash-table :test #'equal)
   "Memo of `tmuxel--glyph', keyed on the default font and the candidates.")
 
 (defun tmuxel--glyph-native-p (glyph)
-  "Return non-nil when every char of GLYPH is drawn by the font of ASCII.
-Both the default and the bold face are checked: the selected row of
-a completion UI is usually bold, and a glyph the bold font lacks
-falls back to another font whose taller line makes the row jump."
-  (cl-every (lambda (face)
-              (let ((ascii (face-font face nil ?a)))
-                (cl-every (lambda (ch)
-                            (or (< ch 128) (equal (face-font face nil ch) ascii)))
-                          glyph)))
-            '(default bold)))
+  "Return non-nil if a line with GLYPH is no taller than plain text.
+Measured, in the default and the bold face: the selected row of a
+completion UI is usually bold, and a glyph the bold font lacks falls
+back to another font whose taller line makes the row jump.  Asking
+whether the default font draws GLYPH would turn down the many symbols
+and icons a fallback font draws at the same height."
+  (let ((line (tmuxel--line-height "a")))
+    (cl-every (lambda (face)
+                (<= (tmuxel--line-height (propertize glyph 'face face)) line))
+              '(default bold))))
 
 (defun tmuxel--glyph (&rest candidates)
   "Return the first of CANDIDATES the frame's own font draws.
