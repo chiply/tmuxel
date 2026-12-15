@@ -229,6 +229,10 @@ most urgent state, and a folded agent counts what it hides
 as Magit's do: 1 shows sessions and agents, 2 adds windows, 3 shows
 everything; `1`, `2` and `3` go straight to one.
 
+An agent that has sent off many subagents can have its finished ones
+on one row, `8 done`: set `tmuxel-sidebar-group-done` to how many that
+takes. `TAB` or `RET` unfolds it.
+
 What starts folded is `tmuxel-sidebar-initially-folded`: a list of
 `agents`, `tmux`, `session`, `window` and `agent`, or a function. To
 keep the tmux tree closed until you open it:
@@ -601,6 +605,17 @@ family. To have the sidebar's font draw them, give `tmuxel-sidebar` a
 
 `tmuxel-sidebar-gauge`, a number of cells, draws an agent's context use
 as a bar: `━━━── 57%` in place of `ctx 57%`.
+
+`tmuxel-sidebar-fade` lists faces for the names of agents idle for long,
+so that the fresh ones stand out:
+
+```elisp
+(setq tmuxel-sidebar-fade '((3600 . tmuxel-sidebar-old)       ; an hour
+                            (86400 . tmuxel-sidebar-older)))  ; a day
+```
+
+With `hl-line-mode` or `global-hl-line-mode`, the highlight covers every
+line of the entry at point.
 
 ## Customization
 

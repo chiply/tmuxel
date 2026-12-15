@@ -801,7 +801,7 @@ The defaults come last: of repeated keywords the first one counts."
             (should (string-match-p "^ ▼ ✓ zeta +1 window$" text))
             (should (string-match-p "^ ▼ ◆ alpha +3 windows$" text))
             ;; One-pane windows are one row; the agent's state is theirs.
-            (should (string-match-p "^ └── 0 ✓ z1 +z1 · done$" text))
+            (should (string-match-p "^ └── 0 ✓ z1 +done$" text))
             (should (string-match-p "^ ├── 1 ◆ a2 +reviewer · blocked$" text))
             ;; A window with panes folds out into them.
             (should (string-match-p "^ └─▼ 2 ● a3 +2 panes$" text))
@@ -1258,6 +1258,93 @@ The defaults come last: of repeated keywords the first one counts."
          (now (truncate (float-time)))
          (tasks (expand-file-name "s.jsonl" dir))
          (out-ok (expand-file-name "b1.output" dir))
+(ert-deftest tmuxel-test-sidebar-group-done ()
+  "Finished tasks share a row that folds; the others keep theirs."
+  (let* ((now (truncate (float-time)))
+         (tmuxel-sidebar--folded (make-hash-table :test #'equal))
+         (tmuxel-sidebar--shown nil)
+         (task (lambda (id status end)
+                 (list :id id :kind "bash" :cmd id :status status :at (- now 9000) :end end)))
+         (tasks (list (funcall task "one" "done" (- now 7200))
+                      (funcall task "two" "failed" now)
+                      (funcall task "three" "done" (- now 3600))))
+         (text (lambda ()
+                 (with-temp-buffer
+                   (tmuxel-sidebar--insert-tasks tasks "%1" 1 nil "")
+                   (buffer-substring-no-properties (point-min) (point-max))))))
+    (should-not (string-match-p "2 done" (funcall text)))
+    (let ((tmuxel-sidebar-group-done 3))
+      (should-not (string-match-p "2 done" (funcall text))))
+    (let ((tmuxel-sidebar-group-done 2))
+      ;; Folded to begin with, after the rest, as old as the latest.
+      (should (string-match-p "\\` ├── ✗ \\$ two .*\n └─▶ ✓ 2 done +1h\n\\'" (funcall text)))
+      (puthash "done:%1" 'open tmuxel-sidebar--folded)
+      (should (string-match-p
+               "└─▼ ✓ 2 done +1h\n   ├── ✓ \\$ one +2h\n   └── ✓ \\$ three +1h\n\\'"
+               (funcall text)))
+      ;; RET on it folds; tmux actions refuse it.
+      (with-temp-buffer
+        (tmuxel-sidebar--insert-tasks tasks "%1" 1 nil "")
+        (goto-char (point-min))
+        (search-forward "2 done")
+        (should-error (tmuxel-sidebar--tmux-target) :type 'user-error)
+        (tmuxel-sidebar-open)
+        (should (eq (gethash "done:%1" tmuxel-sidebar--folded) 'folded))))))
+
+(ert-deftest tmuxel-test-sidebar-fade ()
+  "Only agents idle for long enough fade."
+  (let ((tmuxel-sidebar-fade '((3600 . tmuxel-sidebar-old) (86400 . tmuxel-sidebar-older)))
+        (face (lambda (state ago)
+                (tmuxel-sidebar--agent-face
+                 (tmuxel-test--pane :agent state
+                                    :agent-at (- (truncate (float-time)) ago))))))
+    (should (eq (funcall face "idle" 60) 'tmuxel-sidebar-agent))
+    (should (equal (funcall face "idle" 7200) '(tmuxel-sidebar-old tmuxel-sidebar-agent)))
+    (should (equal (funcall face "idle" 90000) '(tmuxel-sidebar-older tmuxel-sidebar-agent)))
+    (should (eq (funcall face "blocked" 90000) 'tmuxel-sidebar-agent))
+    (let ((tmuxel-sidebar-fade nil))
+      (should (eq (funcall face "idle" 90000) 'tmuxel-sidebar-agent)))))
+
+(ert-deftest tmuxel-test-sidebar-quiet-rows ()
+  "Nothing spent or used shows nothing; nor does the session's own path."
+  (should-not (tmuxel-sidebar--usage (tmuxel-test--pane :agent-cost "0" :agent-ctx 0)))
+  (should (equal (substring-no-properties
+                  (tmuxel-sidebar--usage (tmuxel-test--pane :agent-cost "2" :agent-ctx 0)))
+                 "$2.00"))
+  (let ((tmuxel-sidebar--path "~/a"))
+    (should (equal (substring-no-properties
+                    (tmuxel-sidebar--status-text '(idle "~/a" "zsh")))
+                   "zsh"))
+    (should (equal (substring-no-properties
+                    (tmuxel-sidebar--status-text '(idle "~/b" "zsh")))
+                   "~/b · zsh")))
+  ;; Indexes line up on the right.
+  (should (= (tmuxel-sidebar--digits '(1 2 10)) 2))
+  (should (equal (substring-no-properties (tmuxel-sidebar--index 3 nil 2)) " 3")))
+
+(ert-deftest tmuxel-test-sidebar-unnamed-agent ()
+  "A window named after its agent's program is known by the agent."
+  (let ((pane (tmuxel-test--pane :agent "idle" :command "claude.exe"))
+        (window (lambda (name) (tmuxel--make-window :name name))))
+    (should (tmuxel-sidebar--unnamed-agent (funcall window "claude.exe") (list pane)))
+    (should (tmuxel-sidebar--unnamed-agent (funcall window "\uf2db claude.exe") (list pane)))
+    (should-not (tmuxel-sidebar--unnamed-agent (funcall window "reviewer") (list pane)))
+    (should-not (tmuxel-sidebar--unnamed-agent (funcall window "claude.exe")
+                                               (list pane pane)))))
+
+(ert-deftest tmuxel-test-sidebar-entry-range ()
+  "The entry at point is all its lines, and a heading's is its own."
+  (with-temp-buffer
+    (insert "head\n"
+            (propertize "a1\na2\na3\n" 'tmuxel-target "%1")
+            (propertize "b1\n" 'tmuxel-target "%2"))
+    (goto-char (point-min))
+    (should (equal (tmuxel-sidebar--entry-range) '(1 . 6)))
+    (search-forward "a2")
+    (should (equal (tmuxel-sidebar--entry-range) '(6 . 15)))
+    (search-forward "b1")
+    (should (equal (tmuxel-sidebar--entry-range) '(15 . 18)))))
+
          (out-bad (expand-file-name "b2.output" dir))
          (out-run (expand-file-name "b3.output" dir))
          (agent (expand-file-name "agent-a1.jsonl" dir))
