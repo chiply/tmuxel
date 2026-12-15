@@ -77,6 +77,17 @@ rename them yourself."
   :group 'tmuxel
   :type 'sexp)
 
+(defcustom tmuxel-settle-time 0.8
+  "Most seconds to wait for a new terminal to be drawn before showing it.
+A terminal comes up in pieces: empty, then tmux's status bar, then the
+program at its old size, then at the new one.  Until its text has
+stopped changing for a moment the frame keeps what it showed, so that
+all you see is the finished screen.  It usually takes less than this;
+a program that never stops drawing takes all of it.  What you type
+meanwhile goes to the terminal.  With nil or 0 it is shown at once."
+  :group 'tmuxel
+  :type '(choice (const :tag "Show at once" nil) number))
+
 (defcustom tmuxel-kill-buffer-on-exit t
   "When non-nil, kill a tmuxel buffer when its tmux client exits."
   :group 'tmuxel
@@ -391,6 +402,54 @@ and tmux runs nothing chained after `attach-session'."
 
 ;;;; Opening
 
+(defconst tmuxel--settle-quiet 0.18
+  "Seconds without a change after which a new terminal counts as drawn.
+Programs wait a little before they redraw at a new size.")
+
+(defun tmuxel--screen (buffer)
+  "Return a digest of the text of terminal BUFFER, or nil.
+Nil means that nothing is drawn yet."
+  (with-current-buffer buffer
+    (save-excursion
+      (goto-char (point-min))
+      (skip-chars-forward " \t\n")
+      (and (not (eobp)) (buffer-hash)))))
+
+(defun tmuxel-settle (buffer)
+  "Wait until the terminal in BUFFER is drawn, showing nothing until then.
+For at most `tmuxel-settle-time'.  Call it after arranging windows
+around a new terminal, with `tmuxel-settle-time' bound to nil while you
+open it, to have the whole arrangement appear at once."
+  (when-let* ((limit tmuxel-settle-time)
+              ((> limit 0))
+              ((not noninteractive))
+              (window (get-buffer-window buffer t)))
+    (let* ((inhibit-redisplay t)
+           (start (float-time))
+           (changed start)
+           (screen nil)
+           ;; What Emacs would do as it draws the window: modes that go by
+           ;; the window settle its look, the terminal gets its final size.
+           (fit (lambda ()
+                  (with-demoted-errors "tmuxel: window hook: %S"
+                    (with-selected-window window
+                      (run-hooks 'window-configuration-change-hook))))))
+      (funcall fit)
+      (while (and (buffer-live-p buffer)
+                  (tmuxel--buffer-live-p buffer)
+                  (let ((now (float-time))
+                        (new (tmuxel--screen buffer)))
+                    ;; Once more when it starts to draw: a backend may
+                    ;; start its program with the size it had at first.
+                    (when (and new (null screen) (window-live-p window))
+                      (funcall fit))
+                    (unless (equal new screen)
+                      (setq screen new changed now))
+                    (and (< (- now start) limit)
+                         (or (null screen)
+                             (< (- now changed) tmuxel--settle-quiet)))))
+        (accept-process-output nil 0.01)))))
+
 (defun tmuxel--create (window snap action)
   "Create the buffer for WINDOW record, displayed with ACTION.
 SNAP is the current snapshot."
@@ -416,6 +475,7 @@ SNAP is the current snapshot."
             (when (processp proc)
               (add-function :after (process-sentinel proc) #'tmuxel--sentinel)))
           (tmuxel--sync-monitor)
+          (tmuxel-settle buffer)
           buffer)
       ((error quit)
        (when (buffer-live-p buffer)

@@ -922,6 +922,33 @@ The defaults come last: of repeated keywords the first one counts."
       (let ((tmuxel-sidebar-companion-function (lambda (_) (error "No"))))
         (should (equal (cdr (assoc pane (funcall lines))) "▌ "))))))
 
+(ert-deftest tmuxel-test-settle ()
+  "A new terminal is waited for until it stops changing, up to a limit."
+  (let* ((noninteractive nil)
+         (settle (lambda (script)
+                   (let ((buffer (generate-new-buffer " *tmuxel-test-settle*"))
+                         (start (float-time)))
+                     (save-window-excursion
+                       (switch-to-buffer buffer)
+                       (let ((proc (start-process "settle" buffer "sh" "-c" script)))
+                         (set-process-query-on-exit-flag proc nil)
+                         (unwind-protect
+                             (progn (tmuxel-settle buffer)
+                                    (cons (- (float-time) start) (buffer-string)))
+                           (delete-process proc)
+                           (kill-buffer buffer))))))))
+    ;; Pieces that follow closely are waited for, silence is not.
+    (let* ((tmuxel-settle-time 5)
+           (result (funcall settle "sleep 0.2; echo bar; sleep 0.03; echo text; sleep 30")))
+      (should (equal (cdr result) "bar\ntext\n"))
+      (should (< (car result) 3)))
+    ;; One that never stops takes the limit.
+    (let* ((tmuxel-settle-time 0.4)
+           (result (funcall settle "while :; do echo x; sleep 0.02; done")))
+      (should (<= 0.4 (car result) 2)))
+    (let ((tmuxel-settle-time nil))
+      (should (equal (cdr (funcall settle "sleep 0.2; echo bar; sleep 30")) "")))))
+
 (ert-deftest tmuxel-test-sidebar-redraw-hook ()
   "The hook runs in the sidebar after a redraw, when the text changed."
   (tmuxel-test--with-server
@@ -1231,33 +1258,6 @@ The defaults come last: of repeated keywords the first one counts."
                          '("b"))))
       (delete-file file))))
 
-(ert-deftest tmuxel-test-sidebar-agent-functions ()
-  (let* ((pane (tmuxel-test--pane :id "%7" :agent "working" :agent-name "claude"
-                                  :agent-cost "1" :session-id "$0" :session-name "s"
-                                  :window-id "@1" :window-index 1 :window-name "w"))
-         (tmuxel-sidebar--shown nil)
-         (tmuxel-sidebar-agent-functions
-          (list (lambda (p) (concat "+3 −1 in " (tmuxel-pane-id p)))
-                #'ignore
-                (lambda (_) (error "Broken"))
-                (lambda (_) ""))))
-    (with-temp-buffer
-      (tmuxel-sidebar--insert-agent (list pane) 0)
-      ;; Added after the cost; nil, "" and errors add nothing.
-      (should (string-match-p "^     \\$1\\.00 · \\+3 −1 in %7\n\\'"
-                              (buffer-substring-no-properties (point-min) (point-max)))))
-    ;; No cost or context: the line is theirs alone.
-    (setf (tmuxel-pane-agent-cost pane) nil)
-    (with-temp-buffer
-      (tmuxel-sidebar--insert-agent (list pane) 0)
-      (should (string-match-p "^     \\+3 −1 in %7\n\\'"
-                              (buffer-substring-no-properties (point-min) (point-max)))))))
-
-(ert-deftest tmuxel-test-sidebar-tasks ()
-  (let* ((dir (make-temp-file "tmuxel-tasks" t))
-         (now (truncate (float-time)))
-         (tasks (expand-file-name "s.jsonl" dir))
-         (out-ok (expand-file-name "b1.output" dir))
 (ert-deftest tmuxel-test-sidebar-group-done ()
   "Finished tasks share a row that folds; the others keep theirs."
   (let* ((now (truncate (float-time)))
@@ -1345,6 +1345,33 @@ The defaults come last: of repeated keywords the first one counts."
     (search-forward "b1")
     (should (equal (tmuxel-sidebar--entry-range) '(15 . 18)))))
 
+(ert-deftest tmuxel-test-sidebar-agent-functions ()
+  (let* ((pane (tmuxel-test--pane :id "%7" :agent "working" :agent-name "claude"
+                                  :agent-cost "1" :session-id "$0" :session-name "s"
+                                  :window-id "@1" :window-index 1 :window-name "w"))
+         (tmuxel-sidebar--shown nil)
+         (tmuxel-sidebar-agent-functions
+          (list (lambda (p) (concat "+3 −1 in " (tmuxel-pane-id p)))
+                #'ignore
+                (lambda (_) (error "Broken"))
+                (lambda (_) ""))))
+    (with-temp-buffer
+      (tmuxel-sidebar--insert-agent (list pane) 0)
+      ;; Added after the cost; nil, "" and errors add nothing.
+      (should (string-match-p "^     \\$1\\.00 · \\+3 −1 in %7\n\\'"
+                              (buffer-substring-no-properties (point-min) (point-max)))))
+    ;; No cost or context: the line is theirs alone.
+    (setf (tmuxel-pane-agent-cost pane) nil)
+    (with-temp-buffer
+      (tmuxel-sidebar--insert-agent (list pane) 0)
+      (should (string-match-p "^     \\+3 −1 in %7\n\\'"
+                              (buffer-substring-no-properties (point-min) (point-max)))))))
+
+(ert-deftest tmuxel-test-sidebar-tasks ()
+  (let* ((dir (make-temp-file "tmuxel-tasks" t))
+         (now (truncate (float-time)))
+         (tasks (expand-file-name "s.jsonl" dir))
+         (out-ok (expand-file-name "b1.output" dir))
          (out-bad (expand-file-name "b2.output" dir))
          (out-run (expand-file-name "b3.output" dir))
          (agent (expand-file-name "agent-a1.jsonl" dir))

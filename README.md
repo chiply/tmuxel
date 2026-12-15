@@ -636,6 +636,11 @@ line of the entry at point.
   (titles need tmux 3.2+) unless you rename them yourself.
 - `tmuxel-buffer-name-title-width`: longest title `%t` shows (40 columns).
 - `tmuxel-display-buffer-action`: where buffers are shown.
+- `tmuxel-settle-time`: a new terminal is shown once it is drawn, so that
+  you do not see it come up in pieces; this is the most seconds to wait
+  for that (0.8). With nil it is shown at once. If you open a terminal
+  and then arrange windows around it, bind this to nil while you open it
+  and call `tmuxel-settle` at the end.
 - `tmuxel-kill-buffer-on-exit`: kill a buffer when its tmux client exits.
 - `tmuxel-track-directory`: keep each buffer's `default-directory` on its
   pane's directory (on by default).
