@@ -1174,6 +1174,21 @@ SECTION, `agents' or `tmux', folds on it."
     (add-text-properties start (point) `(tmuxel-fold ,section tmuxel-fold-type ,section
                                          mouse-face highlight help-echo "TAB: fold"))))
 
+(defun tmuxel-sidebar--extent (snap)
+  "Return how much there is in SNAP: \"4s 18w 25p\".
+That is its sessions, windows and panes; a window linked into several
+sessions counts once.  The rows held or marked come before it."
+  (let ((panes (tmuxel-sidebar--real-panes snap)))
+    (tmuxel-sidebar--join
+     (and tmuxel-sidebar--held
+          (format "holding %d" (length tmuxel-sidebar--held)))
+     (and tmuxel-sidebar--marked
+          (format "%d marked" (length tmuxel-sidebar--marked)))
+     (format "%ds %dw %dp"
+             (length (tmuxel-snapshot-sessions snap))
+             (length (seq-uniq (mapcar #'tmuxel-pane-window-id panes)))
+             (length panes)))))
+
 (defun tmuxel-sidebar--render (snap)
   "Fill the current buffer with the sidebar of SNAP."
   (let* ((tmuxel-sidebar--shown (or tmuxel-sidebar--shown (tmuxel-sidebar--shown-table)))
@@ -1192,13 +1207,7 @@ SECTION, `agents' or `tmux', folds on it."
         (insert (propertize "   none" 'face 'tmuxel-sidebar-detail) "\n")))
     (insert "\n")
     (tmuxel-sidebar--heading
-     'tmux "tmux" (propertize (tmuxel-sidebar--join
-                         (and tmuxel-sidebar--held
-                              (format "holding %d" (length tmuxel-sidebar--held)))
-                         (and tmuxel-sidebar--marked
-                              (format "%d marked" (length tmuxel-sidebar--marked)))
-                         (tmuxel--count (length sessions) "session"))
-                        'face 'tmuxel-sidebar-detail))
+     'tmux "tmux" (propertize (tmuxel-sidebar--extent snap) 'face 'tmuxel-sidebar-detail))
     (unless (tmuxel-sidebar--folded-p 'tmux 'tmux)
       (dolist (s sessions)
         (tmuxel-sidebar--insert-session snap s)))))

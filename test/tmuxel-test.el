@@ -796,7 +796,7 @@ The defaults come last: of repeated keywords the first one counts."
             (should (string-match-p "^ ▼ ● a1 +alpha:0$" text))
             (should (string-match-p "^     working 2m · claude$" text))
             (should (string-match-p "^   ↳   ◆ reviewer +alpha:1$" text))
-            (should (string-match-p "^ ▼ tmux +2 sessions$" text))
+            (should (string-match-p "^ ▼ tmux +2s 4w [0-9]+p$" text))
             ;; Sessions roll up their most urgent window.
             (should (string-match-p "^ ▼ ✓ zeta +1 window$" text))
             (should (string-match-p "^ ▼ ◆ alpha +3 windows$" text))
@@ -842,6 +842,23 @@ The defaults come last: of repeated keywords the first one counts."
             (should (equal (buffer-local-value 'tmuxel--home buf)
                            (cons (tmuxel-test--session-id "alpha")
                                  (tmuxel-test--window-id "alpha" 0))))))))))
+
+(ert-deftest tmuxel-test-sidebar-extent ()
+  "The tmux heading's counts: each window once, helpers left out."
+  (let* ((pane (lambda (session window id)
+                 (tmuxel--make-pane :id id :window-id window :session-name session)))
+         (snap (tmuxel--make-snapshot
+                :sessions (list (tmuxel--make-session :id "$0" :name "a")
+                                (tmuxel--make-session :id "$1" :name "b"))
+                :panes (list (funcall pane "a" "@0" "%0") (funcall pane "a" "@0" "%1")
+                             (funcall pane "a" "@1" "%2")
+                             ;; @1 is linked into b too.
+                             (funcall pane "b" "@1" "%2")
+                             (funcall pane (concat tmuxel-helper-prefix "x") "@0" "%0"))))
+         (tmuxel-sidebar--held nil) (tmuxel-sidebar--marked nil))
+    (should (equal (tmuxel-sidebar--extent snap) "2s 2w 3p"))
+    (let ((tmuxel-sidebar--marked '("%0")))
+      (should (equal (tmuxel-sidebar--extent snap) "1 marked · 2s 2w 3p")))))
 
 (ert-deftest tmuxel-test-sidebar-companion ()
   "The second bar marks a pane's row, its window's and its session's."
@@ -930,7 +947,7 @@ The defaults come last: of repeated keywords the first one counts."
         ;; What starts folded: the tmux section, and an agent's tasks.
         (let ((tmuxel-sidebar-initially-folded '(tmux agent)))
           (let ((text (funcall render)))
-            (should (string-match-p "^ ▶ tmux +[0-9]+ sessions$" text))
+            (should (string-match-p "^ ▶ tmux +[0-9]+s [0-9]+w [0-9]+p$" text))
             (should-not (string-match-p "alpha" (replace-regexp-in-string "alpha:[0-9]" "" text)))
             ;; The folded agent counts what it hides; its child is hidden.
             (should (string-match-p "^ ▶ ● a1 +alpha:0$" text))

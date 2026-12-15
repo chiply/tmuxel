@@ -175,7 +175,8 @@ Not on the map, for your own bindings: `tmuxel-send-region`,
 
 `M-x tmuxel-sidebar` toggles a side window with two sections. **agents**
 lists every coding agent in a pane. **tmux** lists every session, window
-and pane, each with a status. A bar in the first column marks the rows
+and pane, each with a status, and its heading counts them, folded or
+not: `4s 18w 25p` is 4 sessions, 18 windows and 25 panes. A bar in the first column marks the rows
 Emacs shows: a heavy one for the window you are in, a light one for any
 other tmuxel buffer on screen.
 
