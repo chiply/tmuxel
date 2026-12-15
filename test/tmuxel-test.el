@@ -794,19 +794,19 @@ The defaults come last: of repeated keywords the first one counts."
             (should (string-match-p "^ ▼ agents +1 blocked 1 done 1 working$" text))
             (should (string-match-p "^   ✓ z1 +zeta:0$" text))
             (should (string-match-p "^ ▼ ● a1 +alpha:0$" text))
-            (should (string-match-p "^     working 2m · claude$" text))
-            (should (string-match-p "^   ↳   ◆ reviewer +alpha:1$" text))
+            (should (string-match-p "^ │   working 2m · claude$" text))
+            (should (string-match-p "^ └── ◆ reviewer +alpha:1$" text))
             (should (string-match-p "^ ▼ tmux +2s 4w [0-9]+p$" text))
             ;; Sessions roll up their most urgent window.
             (should (string-match-p "^ ▼ ✓ zeta +1 window$" text))
             (should (string-match-p "^ ▼ ◆ alpha +3 windows$" text))
             ;; One-pane windows are one row; the agent's state is theirs.
-            (should (string-match-p "^     0 ✓ z1 +z1 · done$" text))
-            (should (string-match-p "^     1 ◆ a2 +reviewer · blocked$" text))
+            (should (string-match-p "^ └── 0 ✓ z1 +z1 · done$" text))
+            (should (string-match-p "^ ├── 1 ◆ a2 +reviewer · blocked$" text))
             ;; A window with panes folds out into them.
-            (should (string-match-p "^   ▼ 2 ● a3 +2 panes$" text))
+            (should (string-match-p "^ └─▼ 2 ● a3 +2 panes$" text))
             ;; Without the probe, the command is tmux's pane_current_command.
-            (should (string-match-p "^       1 ● sleep$" text)))
+            (should (string-match-p "^ +└── 1 ● sleep$" text)))
           ;; Rows: agents first, then sessions, windows and panes.
           (let ((targets (mapcar (lambda (pos) (get-text-property pos 'tmuxel-target))
                                  (tmuxel-sidebar--row-starts))))
@@ -825,14 +825,14 @@ The defaults come last: of repeated keywords the first one counts."
             (puthash a3-wid 'folded tmuxel-sidebar--folded)
             (erase-buffer)
             (tmuxel-sidebar--render snap)
-            (should (string-match-p "^   ▶ 2 ● a3 +2 panes$" (buffer-string)))
+            (should (string-match-p "^ └─▶ 2 ● a3 +2 panes$" (buffer-string)))
             (should-not (string-match-p "● sleep$" (buffer-string)))
             ;; Folding a session hides its windows.
             (puthash (tmuxel-test--session-id "alpha") 'folded tmuxel-sidebar--folded)
             (erase-buffer)
             (tmuxel-sidebar--render snap)
             (should (string-match-p "^ ▶ ◆ alpha" (buffer-string)))
-            (should-not (string-match-p "^     1 ◆ a2" (buffer-string)))
+            (should-not (string-match-p "1 ◆ a2" (buffer-string)))
             (clrhash tmuxel-sidebar--folded)
             (erase-buffer)
             (tmuxel-sidebar--render snap))
@@ -858,7 +858,12 @@ The defaults come last: of repeated keywords the first one counts."
          (tmuxel-sidebar--held nil) (tmuxel-sidebar--marked nil))
     (should (equal (tmuxel-sidebar--extent snap) "2s 2w 3p"))
     (let ((tmuxel-sidebar--marked '("%0")))
-      (should (equal (tmuxel-sidebar--extent snap) "1 marked · 2s 2w 3p")))))
+      (should (equal (tmuxel-sidebar--extent snap) "1 marked · 2s 2w 3p")))
+    ;; Icons, where there are any, for the letters.
+    (let ((tmuxel-icon-functions
+           (list (lambda (kind _) (cdr (assq kind '((sessions . "S") (windows . "W")
+                                                    (panes . "P"))))))))
+      (should (equal (tmuxel-sidebar--extent snap) "S 2  W 2  P 3")))))
 
 (ert-deftest tmuxel-test-sidebar-companion ()
   "The second bar marks a pane's row, its window's and its session's."
@@ -890,6 +895,20 @@ The defaults come last: of repeated keywords the first one counts."
         (should (equal (cdr (assoc (tmuxel-test--session-id "alpha") rows)) " ▌"))
         (should (equal (cdr (assoc (tmuxel-test--target "alpha" 1) rows)) "  "))
         (should (equal (cdr (assoc (tmuxel-test--session-id "zeta") rows)) "  ")))
+      ;; Bars off: no columns, and the rows still say what is on screen.
+      (let* ((tmuxel-sidebar-bars nil)
+             (tmuxel-sidebar-companion-function
+              (lambda (p) (equal (tmuxel-pane-id p) pane)))
+             (rows (funcall lines)))
+        (should (equal (cdr (assoc pane rows)) "  "))
+        (with-temp-buffer
+          (tmuxel-sidebar--render (tmuxel-snapshot))
+          (goto-char (tmuxel-sidebar--find a1))
+          (should (eq (get-text-property (point) 'tmuxel-shown) 'selected))
+          (should (get-text-property (point) 'tmuxel-companion))
+          (goto-char (tmuxel-sidebar--find (tmuxel-test--target "alpha" 1)))
+          (should-not (get-text-property (point) 'tmuxel-shown))
+          (should-not (get-text-property (point) 'tmuxel-companion))))
       ;; The bar is not indentation: ^ on the window finds its session.
       (let ((tmuxel-sidebar-companion-function
              (lambda (p) (equal (tmuxel-pane-id p) pane))))
@@ -902,6 +921,25 @@ The defaults come last: of repeated keywords the first one counts."
       ;; An error in it costs the bar, not the sidebar.
       (let ((tmuxel-sidebar-companion-function (lambda (_) (error "No"))))
         (should (equal (cdr (assoc pane (funcall lines))) "▌ "))))))
+
+(ert-deftest tmuxel-test-sidebar-redraw-hook ()
+  "The hook runs in the sidebar after a redraw, when the text changed."
+  (tmuxel-test--with-server
+    (let ((tmuxel-sidebar-buffer-name " *tmuxel-test-hook*")
+          (tmuxel-sidebar--probe nil)
+          (tmuxel-sidebar--folded (make-hash-table :test #'equal))
+          (runs nil))
+      (with-current-buffer (get-buffer-create tmuxel-sidebar-buffer-name)
+        (unwind-protect
+            (let ((tmuxel-sidebar-redraw-hook
+                   (list (lambda () (push (cons (current-buffer) (buffer-size)) runs))))
+                  (snap (tmuxel-snapshot)))
+              (tmuxel-sidebar--redraw snap)
+              (should (equal runs (list (cons (current-buffer) (buffer-size)))))
+              (should (> (buffer-size) 0))
+              (tmuxel-sidebar--redraw snap)
+              (should (length= runs 1)))
+          (kill-buffer))))))
 
 (ert-deftest tmuxel-test-sidebar-main-window ()
   "Rows open in the last ordinary window, not in a side window."
@@ -965,8 +1003,8 @@ The defaults come last: of repeated keywords the first one counts."
                          ('window "W")
                          ('pane "P"))))))
           (should (string-match-p "^ ▼ ◆ Salpha alpha +3 windows$" (funcall render)))
-          (should (string-match-p "^     1 ◆ P a2 " (funcall render)))
-          (should (string-match-p "^   ▼ 2 ● W a3 +2 panes$" (funcall render)))
+          (should (string-match-p "^ ├── 1 ◆ P a2 " (funcall render)))
+          (should (string-match-p "^ └─▼ 2 ● W a3 +2 panes$" (funcall render)))
           (let ((cands (tmuxel-candidates snap '(window pane))))
             (should (equal (tmuxel-candidate-icon (car cands)) "W"))
             (should (equal (tmuxel-candidate-icon
@@ -994,7 +1032,7 @@ The defaults come last: of repeated keywords the first one counts."
                 (should (string-match-p "^ ▶ ● a1" (buffer-string)))
                 (tmuxel-sidebar-cycle-levels)
                 (should (= (tmuxel-sidebar--level) 2))
-                (should (string-match-p "^   ▶ 2 ● a3 +2 panes$" (buffer-string)))
+                (should (string-match-p "^ └─▶ 2 ● a3 +2 panes$" (buffer-string)))
                 (should-not (string-match-p "● sleep$" (buffer-string)))
                 (tmuxel-sidebar-show-level 3)
                 (should (string-match-p "● sleep$" (buffer-string)))
@@ -1002,9 +1040,31 @@ The defaults come last: of repeated keywords the first one counts."
                 (goto-char (point-min))
                 (re-search-forward "● sleep$")
                 (tmuxel-sidebar-up)
-                (should (looking-at "   ▼ 2 "))
+                (should (looking-at " └─▼ 2 "))
                 (tmuxel-sidebar-up)
                 (should (looking-at " ▼ ◆ alpha"))
+                ;; N and P stop at headings, agents and sessions only.
+                (goto-char (point-min))
+                (let ((stops (list (point))))
+                  (while (progn (tmuxel-sidebar-next-top 1) (/= (point) (car stops)))
+                    (push (point) stops))
+                  (dolist (pos stops)
+                    (goto-char pos)
+                    (should (looking-at "\\(?: [▼▶]\\|  \\) ?[^ ├└│]")))
+                  (should (= (length (seq-filter
+                                      (lambda (pos) (goto-char pos)
+                                        (looking-at " [▼▶] \\(agents\\|tmux\\)"))
+                                      stops))
+                             2))
+                  ;; Back over the same stops.
+                  (goto-char (car stops))
+                  (dolist (pos (cdr stops))
+                    (tmuxel-sidebar-previous-top 1)
+                    (should (= (point) pos)))
+                  ;; From inside alpha, its own row comes first.
+                  (re-search-forward "● sleep$")
+                  (tmuxel-sidebar-previous-top 1)
+                  (should (looking-at " ▼ ◆ alpha")))
                 ;; TAB on a section heading folds it.
                 (goto-char (point-min))
                 (search-forward "tmux")
@@ -1136,7 +1196,40 @@ The defaults come last: of repeated keywords the first one counts."
         (should (string-match-p "^     \\$4\\.12 · ctx 92%\n\\'" text)))
       (goto-char (point-min))
       (search-forward "ctx 92%")
-      (should (eq (get-text-property (1- (point)) 'face) 'tmuxel-sidebar-full)))))
+      (should (memq 'tmuxel-sidebar-full (get-text-property (1- (point)) 'face))))
+    ;; A gauge takes the place of "ctx"; any use shows, part use never fills it.
+    (let ((tmuxel-sidebar-gauge 5) (tmuxel-icon-functions nil))
+      (should (equal (substring-no-properties (tmuxel-sidebar--context 1)) "━──── 1%"))
+      (should (equal (substring-no-properties (tmuxel-sidebar--context 0)) "───── 0%"))
+      (should (equal (substring-no-properties (tmuxel-sidebar--context 57)) "━━━── 57%"))
+      (should (equal (substring-no-properties (tmuxel-sidebar--context 95)) "━━━━─ 95%"))
+      (should (equal (substring-no-properties (tmuxel-sidebar--context 100)) "━━━━━ 100%")))))
+
+(ert-deftest tmuxel-test-sidebar-agent-name ()
+  "A session name published cut short comes whole from the title."
+  (let ((label (lambda (session title)
+                 (tmuxel-sidebar--agent-label
+                  (tmuxel-test--pane :agent-session session :title title)))))
+    (should (equal (funcall label "Herdr and Rex t…" "✳ Herdr and Rex terminals")
+                   "Herdr and Rex terminals"))
+    (should (equal (funcall label "Herdr and Rex t…" "✳ Something else") "Herdr and Rex t…"))
+    (should (equal (funcall label "parser-fix" "✳ parser-fix and more") "parser-fix"))))
+
+(ert-deftest tmuxel-test-sidebar-nameless-task ()
+  "An agent of which only the end was logged has no row."
+  (let* ((now (truncate (float-time)))
+         (file (make-temp-file "tmuxel-tasks"))
+         (tmuxel-sidebar--task-cache (make-hash-table :test #'equal)))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert (format "{\"id\":\"a\",\"kind\":\"agent\",\"type\":\"\",\"path\":\"/no/such.jsonl\",\"status\":\"done\",\"end\":%d}\n" now)
+                    (format "{\"id\":\"b\",\"kind\":\"agent\",\"desc\":\"Map\",\"status\":\"running\",\"at\":%d}\n"
+                            now)))
+          (should (equal (mapcar (lambda (task) (plist-get task :id))
+                                 (tmuxel-sidebar-tasks (tmuxel-test--pane :agent-tasks file)))
+                         '("b"))))
+      (delete-file file))))
 
 (ert-deftest tmuxel-test-sidebar-agent-functions ()
   (let* ((pane (tmuxel-test--pane :id "%7" :agent "working" :agent-name "claude"
@@ -1205,9 +1298,9 @@ The defaults come last: of repeated keywords the first one counts."
             (with-temp-buffer
               (tmuxel-sidebar--insert-agent (list pane) 0)
               (let ((text (buffer-substring-no-properties (point-min) (point-max))))
-                (should (string-match-p "^   ↳ ● Explore Map the parser +1m$" text))
-                (should (string-match-p "^   ↳ ✓ \\$ make +done · <1m$" text))
-                (should (string-match-p "^   ↳ ✗ \\$ make test +exit 2 · <1m$" text)))
+                (should (string-match-p "^ ├── ● Explore Map the parser +1m$" text))
+                (should (string-match-p "^ ├── ✓ \\$ make +<1m$" text))
+                (should (string-match-p "^ ├── ✗ \\$ make test +exit 2 · <1m$" text)))
               ;; Task rows are read-only: no tmux action runs on them.
               (goto-char (point-min))
               (search-forward "make test")
@@ -1297,9 +1390,9 @@ The defaults come last: of repeated keywords the first one counts."
               (tmuxel-sidebar--insert-task
                (list :kind "agent" :id "a1" :type "Explore" :desc "Map it"
                      :status "running" :at (truncate (float-time)) :path file)
-               1 nil)
+               1 nil "" t)
               (should (string-match-p
-                       (concat "\\`   ↳ ● Explore Map it +<1m\n"
+                       (concat "\\` └── ● Explore Map it +<1m\n"
                                "       Opus 5\\.5 medium · 2 tools · 3k tok\n"
                                "       ⚙ Read /src/parse\\.el\n\\'")
                        (buffer-substring-no-properties (point-min) (point-max)))))))

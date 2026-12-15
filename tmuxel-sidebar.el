@@ -132,6 +132,24 @@ their own.  An error in one is ignored."
   :type 'hook
   :group 'tmuxel)
 
+(defcustom tmuxel-sidebar-bars t
+  "Whether the sidebar draws bars at rows whose buffers are on screen.
+One bar marks the terminal, a second one the companion, if there is
+a `tmuxel-sidebar-companion-function'.  Set this to nil to show it
+another way, in the margin for example.  With or without the bars the
+rows carry text properties that say it: `tmuxel-shown' is `selected'
+for the terminal you are in and `shown' for others on screen, and
+`tmuxel-companion' is t where the companion is.  Draw from them in
+`tmuxel-sidebar-redraw-hook'."
+  :type 'boolean)
+
+(defcustom tmuxel-sidebar-redraw-hook nil
+  "Hook run in the sidebar buffer each time its text has been redrawn.
+A redraw replaces all of the text, so this is where to put back what
+was attached to it, such as overlays.  It does not run when the text
+would not have changed."
+  :type 'hook)
+
 (defcustom tmuxel-sidebar-companion-function nil
   "Function that says whether a pane's companion view is on screen, or nil.
 A companion is whatever else you open for a pane: the diff of what its
@@ -166,8 +184,51 @@ away.  For example, to keep the tmux tree closed until you want it:
 
 ;;;; Faces
 
+;; One face for each thing a row can name, so that each can have a font
+;; of its own.  Give `tmuxel-sidebar' the family the others' are metrically
+;; compatible with: it is the default face of the whole buffer.
+
+(defface tmuxel-sidebar '((t))
+  "Face of the whole sidebar, under every other.
+Give it a font family to set the sidebar in."
+  :group 'tmuxel-sidebar)
+
 (defface tmuxel-sidebar-heading '((t :inherit shadow))
   "Face of the section headings."
+  :group 'tmuxel-sidebar)
+
+(defface tmuxel-sidebar-heading-line '((t))
+  "Face of the whole line of a section heading, under the others.
+With a background and `:extend' it makes a band."
+  :group 'tmuxel-sidebar)
+
+(defface tmuxel-sidebar-tree '((t :inherit shadow))
+  "Face of the lines that join a row to those under it."
+  :group 'tmuxel-sidebar)
+
+(defface tmuxel-sidebar-session '((t :inherit tmuxel-sidebar-name))
+  "Face of tmux session names."
+  :group 'tmuxel-sidebar)
+
+(defface tmuxel-sidebar-agent '((t :inherit tmuxel-sidebar-name))
+  "Face of agents' names."
+  :group 'tmuxel-sidebar)
+
+(defface tmuxel-sidebar-subagent '((t))
+  "Face of what a subagent was asked to do."
+  :group 'tmuxel-sidebar)
+
+(defface tmuxel-sidebar-command '((t))
+  "Face of an agent's background command."
+  :group 'tmuxel-sidebar)
+
+(defface tmuxel-sidebar-window '((t))
+  "Face of tmux window names.
+`tmuxel-sidebar-name' goes over it while Emacs shows the window."
+  :group 'tmuxel-sidebar)
+
+(defface tmuxel-sidebar-number '((t :inherit tmuxel-sidebar-detail))
+  "Face of figures: ages, costs, counts, indexes."
   :group 'tmuxel-sidebar)
 
 (defface tmuxel-sidebar-name '((t :weight bold))
@@ -261,6 +322,11 @@ See `tmuxel-sidebar-companion-function'."
   "What you folded or unfolded: a node's id to `folded' or `open'.
 Ids are tmux's (`$1', `@3', `%7') and the sections' (`agents', `tmux');
 a node not here is as `tmuxel-sidebar-initially-folded' says.")
+
+(defcustom tmuxel-sidebar-gauge nil
+  "Cells of the gauge of an agent's context use, or nil for none.
+It takes the place of \"ctx\" before the percentage."
+  :type '(choice (const :tag "No gauge" nil) natnum))
 
 (defvar tmuxel-sidebar--width nil
   "Width of the window being rendered for, while rendering.")
@@ -429,12 +495,23 @@ an unchanged sidebar is not redrawn under your cursor."
   "Join the non-empty PARTS with \" · \"."
   (string-join (seq-remove (lambda (p) (or (null p) (string-empty-p p))) parts) " · "))
 
+(defun tmuxel-sidebar--session-name (pane)
+  "Return the name of agent PANE's own session, whole if possible.
+An agent may publish it cut short with an ellipsis while the title it
+gives its pane has all of it."
+  (when-let* ((name (tmuxel-pane-agent-session pane)))
+    (if-let* (((string-suffix-p "…" name))
+              (title (tmuxel-pane-title pane))
+              (start (string-search (string-remove-suffix "…" name) title)))
+        (string-trim (substring title start))
+      name)))
+
 (defun tmuxel-sidebar--agent-label (pane)
   "Return the label of agent PANE.
 The name the agent that opened it gave it, its own session name, its
 title or its window's name."
   (or (tmuxel-pane-spawned-name pane)
-      (tmuxel-pane-agent-session pane)
+      (tmuxel-sidebar--session-name pane)
       ;; tmux titles a pane with the host name until its program sets
       ;; one (Claude Code sets its task).
       (let ((title (string-trim (or (tmuxel-pane-title pane) "")))
@@ -565,7 +642,10 @@ LEFT is cut short with an ellipsis when both would not fit."
                    (truncate-string-to-width left (max 8 room) nil nil "…")
                  left)))
     (concat left
-            (propertize " " 'display `(space :align-to (- right ,(1+ (string-width right)))))
+            (propertize " " 'display `(space :align-to
+                                             ;; In columns of this buffer's
+                                             ;; font, not of the frame's.
+                                             (- right (,(1+ (string-width right)) . width))))
             right)))
 
 (defun tmuxel-sidebar--fit-right (left right)
@@ -617,10 +697,15 @@ See `tmuxel-sidebar-companion-function'; nil when that is nil."
             (puthash sid t table))))
       table)))
 
+(defun tmuxel-sidebar--companion-p (target)
+  "Return non-nil when the companion of the row of TARGET is on screen."
+  (and tmuxel-sidebar--companions
+       (gethash (or tmuxel-sidebar--owner target) tmuxel-sidebar--companions)))
+
 (defun tmuxel-sidebar--gutter (target)
   "Return the companion column for the row of TARGET, \"\" without one."
-  (cond ((null tmuxel-sidebar--companions) "")
-        ((gethash (or tmuxel-sidebar--owner target) tmuxel-sidebar--companions)
+  (cond ((not (and tmuxel-sidebar-bars tmuxel-sidebar--companions)) "")
+        ((tmuxel-sidebar--companion-p target)
          (propertize (tmuxel--glyph "▌" "|") 'face 'tmuxel-sidebar-companion))
         (t " ")))
 
@@ -628,10 +713,11 @@ See `tmuxel-sidebar-companion-function'; nil when that is nil."
   "Insert LINES as one row opening TARGET.
 MARK, from `tmuxel-sidebar--mark', draws a bar in the first column of
 each line; the companion bar, when there is a column for it, comes
-second.  PROPS are more text properties for the whole row."
+second.  See `tmuxel-sidebar-bars' for how to have neither.  PROPS are
+more text properties for the whole row."
   (let ((start (point))
         (gutter (tmuxel-sidebar--gutter target))
-        (bar (pcase mark
+        (bar (pcase (and tmuxel-sidebar-bars mark)
                ('selected (propertize (tmuxel--glyph "▌" "|") 'face 'tmuxel-sidebar-shown))
                ('shown (propertize (tmuxel--glyph "▎" "|") 'face 'tmuxel-sidebar-shown)))))
     (dolist (line lines)
@@ -642,6 +728,10 @@ second.  PROPS are more text properties for the whole row."
     (add-text-properties start (point)
                          `(tmuxel-target ,target mouse-face highlight
                            help-echo "RET: open  TAB: fold  ?: keys" ,@props))
+    (when mark
+      (put-text-property start (point) 'tmuxel-shown mark))
+    (when (tmuxel-sidebar--companion-p target)
+      (put-text-property start (point) 'tmuxel-companion t))
     (when-let* ((face (cond ((member target tmuxel-sidebar--held) 'tmuxel-sidebar-held)
                             ((member target tmuxel-sidebar--marked) 'tmuxel-sidebar-marked))))
       (add-face-text-property start (save-excursion (goto-char start) (line-end-position))
@@ -783,7 +873,10 @@ keeps a finished task `tmuxel-sidebar-task-linger' seconds.  With
            (live (seq-filter
                   (lambda (task)
                     ;; An ending or a stop of a task never logged has no kind.
+                    ;; Nor has an agent's only a time and a kind to show.
                     (and (plist-get task :kind)
+                         (seq-some (lambda (key) (not (member (plist-get task key) '(nil ""))))
+                                   '(:at :desc :cmd :type))
                          (or (equal (plist-get task :status) "running")
                              (>= (max (or (plist-get task :at) 0) (or (plist-get task :end) 0))
                                  since))))
@@ -887,23 +980,25 @@ the last call is read."
                                      ;; A workflow's agent without a phase.
                                      (if (member type '(nil "workflow-subagent")) "agent" type))
                                    'face 'tmuxel-sidebar-detail)
-                       " " text))
-      ("monitor" (concat (propertize "monitor" 'face 'tmuxel-sidebar-detail) " " text))
-      (_ (concat (propertize "$" 'face 'tmuxel-sidebar-detail) " " text)))))
+                       " " (propertize text 'face 'tmuxel-sidebar-subagent)))
+      (kind (concat (propertize (if (equal kind "monitor") "monitor" "$")
+                                'face 'tmuxel-sidebar-detail)
+                    " " (propertize text 'face 'tmuxel-sidebar-command))))))
 
 (defun tmuxel-sidebar--task-detail (task)
-  "Return how TASK is doing and for how long, for its row."
+  "Return how TASK is doing and for how long, for its row.
+Its icon already says that it runs or is done."
   (let ((status (plist-get task :status)))
     (propertize
      (tmuxel-sidebar--join
       (pcase status
         ("failed" (if-let* ((code (plist-get task :code))) (format "exit %d" code) "failed"))
-        ("running" nil)
+        ((or "running" "done") nil)
         (_ status))
       (if (equal status "running")
           (tmuxel-sidebar--age (plist-get task :at))
         (tmuxel-sidebar--age (or (plist-get task :end) (plist-get task :at)))))
-     'face 'tmuxel-sidebar-detail)))
+     'face 'tmuxel-sidebar-number)))
 
 (defun tmuxel-sidebar--subagent-lines (task pad)
   "Return the detail lines of subagent TASK, each starting with PAD.
@@ -923,10 +1018,10 @@ doing."
                                                            'face 'tmuxel-sidebar-detail)
                                              "")))
                               (and tools (propertize (tmuxel--count tools "tool")
-                                                     'face 'tmuxel-sidebar-detail))
+                                                     'face 'tmuxel-sidebar-number))
                               (and tokens (propertize (concat (tmuxel-sidebar--tokens tokens)
                                                               " tok")
-                                                      'face 'tmuxel-sidebar-detail)))))
+                                                      'face 'tmuxel-sidebar-number)))))
            (doing (and (equal (plist-get task :status) "running")
                        (plist-get stats :doing))))
       (delq nil
@@ -938,22 +1033,50 @@ doing."
                                            'face 'tmuxel-sidebar-detail))
                               0)))))))
 
-(defun tmuxel-sidebar--insert-task (task depth mark)
+;;;; The tree
+;;
+;; A row under another starts with a branch from the column of that
+;; one's fold marker.  TRUNK is what its ancestors draw to the left of
+;; it: a bar for each that has more rows to come, blank for the others.
+
+(defun tmuxel-sidebar--tree (kind)
+  "Return the piece of the tree KIND, one of `tmuxel-icons' tree kinds."
+  (propertize (or (tmuxel-icon kind) " ") 'face 'tmuxel-sidebar-tree))
+
+(defun tmuxel-sidebar--branch (trunk last &optional fold)
+  "Return the start of a row under another, to its text.
+TRUNK is its ancestors', LAST non-nil for the last of its siblings and
+FOLD its fold marker, if any."
+  (concat " " trunk (tmuxel-sidebar--tree (if last 'tree-end 'tree-tee))
+          (or fold (tmuxel-sidebar--tree 'tree-dash)) " "))
+
+(defun tmuxel-sidebar--trunk (trunk last)
+  "Return the trunk of the rows under a row with TRUNK.
+LAST is non-nil for the last of its siblings."
+  (concat trunk (if last "  " (concat (tmuxel-sidebar--tree 'tree-bar) " "))))
+
+(defun tmuxel-sidebar--pad (trunk open)
+  "Return the start of the detail lines of a row whose children have TRUNK.
+OPEN is non-nil when there are children below them."
+  (concat " " trunk (if open (tmuxel-sidebar--tree 'tree-bar) " ") "   "))
+
+(defun tmuxel-sidebar--insert-task (task depth mark trunk last)
   "Insert the row of TASK, a subagent or background command, at DEPTH.
 A subagent gets lines for its model and use and, while it runs, what it
-is doing.  MARK is its agent's (see `tmuxel-sidebar--mark')."
-  (let ((indent (make-string (* 2 depth) ?\s)))
-    (tmuxel-sidebar--row
+is doing.  MARK is its agent's (see `tmuxel-sidebar--mark').  For TRUNK
+and LAST see `tmuxel-sidebar--branch'."
+  (tmuxel-sidebar--row
      (concat "task:" (plist-get task :id)) mark
      (cons (tmuxel-sidebar--fit
-            (concat " " indent (or (tmuxel-icon 'branch) ">") " "
+            (concat (tmuxel-sidebar--branch trunk last)
                     (tmuxel-sidebar--glyph (tmuxel-sidebar--task-kind task)) " "
                     (tmuxel--icon-prefix 'task task)
                     (tmuxel-sidebar--task-label task))
             (tmuxel-sidebar--task-detail task))
            (and (equal (plist-get task :kind) "agent")
-                (tmuxel-sidebar--subagent-lines task (concat "     " indent))))
-     'tmuxel-task task)))
+                (tmuxel-sidebar--subagent-lines
+                 task (tmuxel-sidebar--pad (tmuxel-sidebar--trunk trunk last) nil))))
+     'tmuxel-depth depth 'tmuxel-task task))
 
 ;;;; Agents
 
@@ -971,6 +1094,24 @@ is doing.  MARK is its agent's (see `tmuxel-sidebar--mark')."
   (let ((parts (seq-filter (lambda (s) (and (stringp s) (not (string-empty-p s)))) parts)))
     (and parts (mapconcat #'identity parts (propertize " · " 'face 'tmuxel-sidebar-detail)))))
 
+(defun tmuxel-sidebar--context (percent)
+  "Return an agent's context use PERCENT, with its gauge if there is one.
+See `tmuxel-sidebar-gauge'."
+  (let* ((face (cond ((>= percent 90) '(tmuxel-sidebar-full tmuxel-sidebar-number))
+                     ((>= percent 75) '(tmuxel-sidebar-tight tmuxel-sidebar-number))
+                     (t 'tmuxel-sidebar-number)))
+         (cells (or tmuxel-sidebar-gauge 0))
+         ;; Any use at all shows, and only a full context fills it.
+         (full (cond ((<= percent 0) 0)
+                     ((>= percent 100) cells)
+                     (t (max 1 (min (1- cells) (round (* cells percent) 100))))))
+         (bar (lambda (n kind) (mapconcat #'identity (make-list n (or (tmuxel-icon kind) "-"))))))
+    (if (zerop cells)
+        (propertize (format "ctx %d%%" percent) 'face face)
+      (concat (propertize (funcall bar full 'gauge-full) 'face face)
+              (propertize (funcall bar (- cells full) 'gauge-rest) 'face 'tmuxel-sidebar-tree)
+              (propertize (format " %d%%" percent) 'face face)))))
+
 (defun tmuxel-sidebar--usage (pane)
   "Return agent PANE's session cost and context use, or nil."
   (let* ((cost (tmuxel-pane-agent-cost pane))
@@ -978,15 +1119,13 @@ is doing.  MARK is its agent's (see `tmuxel-sidebar--mark')."
          (ctx (tmuxel-pane-agent-ctx pane))
          (parts (delq nil
                       (list (and cost (propertize (format "$%.2f" cost)
-                                                  'face 'tmuxel-sidebar-detail))
-                            (and ctx (propertize (format "ctx %d%%" ctx)
-                                                 'face (cond ((>= ctx 90) 'tmuxel-sidebar-full)
-                                                             ((>= ctx 75) 'tmuxel-sidebar-tight)
-                                                             (t 'tmuxel-sidebar-detail))))))))
+                                                  'face 'tmuxel-sidebar-number))
+                            (and ctx (tmuxel-sidebar--context ctx))))))
     (and parts (mapconcat #'identity parts (propertize " · " 'face 'tmuxel-sidebar-detail)))))
 
-(defun tmuxel-sidebar--insert-agent (node depth)
-  "Insert agent NODE, a (PANE . CHILDREN), indented DEPTH levels.
+(defun tmuxel-sidebar--insert-agent (node depth &optional trunk last)
+  "Insert agent NODE, a (PANE . CHILDREN), DEPTH levels into the tree.
+For TRUNK and LAST see `tmuxel-sidebar--branch'.
 Its first line names it, the second says its state, model and effort,
 the third its cost and context use; its subagents and background
 commands follow (see `tmuxel-sidebar-tasks')."
@@ -994,15 +1133,13 @@ commands follow (see `tmuxel-sidebar-tasks')."
          (state (tmuxel-pane-agent p))
          (status (unless state (tmuxel-sidebar-pane-status p)))
          (mark (tmuxel-sidebar--mark (tmuxel-pane-window-id p)))
-         (indent (make-string (* 2 depth) ?\s))
-         (pad (concat "     " indent (if (> depth 0) "  " "")))
          (sep (propertize " · " 'face 'tmuxel-sidebar-detail))
          (state-text
           (if state
               (concat (tmuxel-agent-propertize state)
                       (if-let* ((at (tmuxel-pane-agent-at p)))
                           (propertize (concat " " (tmuxel-sidebar--age at))
-                                      'face 'tmuxel-sidebar-detail)
+                                      'face 'tmuxel-sidebar-number)
                         ""))
             ;; No hook: what is known is the program and its age.
             (propertize (tmuxel-sidebar--join "state unknown" (nth 2 status))
@@ -1012,6 +1149,9 @@ commands follow (see `tmuxel-sidebar-tasks')."
          (tasks (tmuxel-sidebar-tasks p))
          (foldable (or (cdr node) tasks))
          (folded (and foldable (tmuxel-sidebar--folded-p 'agent pid)))
+         (fold (and foldable (tmuxel-sidebar--fold-glyph 'agent pid)))
+         (below (if (> depth 0) (tmuxel-sidebar--trunk trunk last) ""))
+         (pad (tmuxel-sidebar--pad below (and foldable (not folded))))
          (usage (tmuxel-sidebar--join-faced
                  (append
                   (list (tmuxel-sidebar--usage p))
@@ -1028,17 +1168,16 @@ commands follow (see `tmuxel-sidebar-tasks')."
      (tmuxel-pane-id p) mark
      (delq nil
            (list (tmuxel-sidebar--fit
-                  (concat " " indent
-                          (if (> depth 0) (concat (or (tmuxel-icon 'branch) ">") " ") "")
-                          ;; A blank where others have a fold marker, so
-                          ;; names line up.
-                          (if foldable (concat (tmuxel-sidebar--fold-glyph 'agent pid) " ") "  ")
+                  (concat (if (> depth 0) (tmuxel-sidebar--branch trunk last fold)
+                            ;; A blank where others have a fold marker,
+                            ;; so names line up.
+                            (concat " " (or fold " ") " "))
                           (tmuxel-sidebar--glyph (if state (intern state) 'agent)) " "
                           (tmuxel--icon-prefix 'agent-pane p)
-                          (propertize (tmuxel-sidebar--agent-label p) 'face 'tmuxel-sidebar-name))
+                          (propertize (tmuxel-sidebar--agent-label p) 'face 'tmuxel-sidebar-agent))
                   (propertize (format "%s:%s" (tmuxel-pane-session-name p)
                                       (tmuxel-pane-window-index p))
-                              'face 'tmuxel-sidebar-detail))
+                              'face 'tmuxel-sidebar-number))
                  (tmuxel-sidebar--clip
                   (concat pad state-text
                           (cond (model (concat sep model))
@@ -1048,33 +1187,39 @@ commands follow (see `tmuxel-sidebar-tasks')."
                                 (t "")))
                   0)
                  (and usage (tmuxel-sidebar--clip (concat pad usage) 0))))
-     'tmuxel-fold (and foldable pid) 'tmuxel-fold-type 'agent)
+     'tmuxel-depth depth 'tmuxel-fold (and foldable pid) 'tmuxel-fold-type 'agent)
     (unless folded
-      (dolist (child (cdr node))
-        (tmuxel-sidebar--insert-agent child (1+ depth)))
+      (cl-loop for (child . more) on (cdr node)
+               do (tmuxel-sidebar--insert-agent child (1+ depth) below
+                                                (not (or more tasks))))
       (let ((tmuxel-sidebar--owner pid))
-        (dolist (task tasks)
-          (tmuxel-sidebar--insert-task task (1+ depth) mark))))))
+        (cl-loop for (task . more) on tasks
+                 do (tmuxel-sidebar--insert-task task (1+ depth) mark below (not more)))))))
 
 ;;;; The tmux tree
 
-(defun tmuxel-sidebar--insert-pane (pane)
-  "Insert the row of PANE."
+(defun tmuxel-sidebar--insert-pane (pane trunk last)
+  "Insert the row of PANE; for TRUNK and LAST see `tmuxel-sidebar--branch'."
   (let ((status (tmuxel-sidebar-pane-status pane)))
     (tmuxel-sidebar--row
      (tmuxel-pane-id pane) (tmuxel-sidebar--mark (tmuxel-pane-window-id pane))
      (list (tmuxel-sidebar--clip
-            (concat "       "
+            (concat (tmuxel-sidebar--branch trunk last)
                     (propertize (format "%d" (tmuxel-pane-index pane))
-                                'face (if (tmuxel-pane-active pane) 'tmuxel-sidebar-name
-                                        'tmuxel-sidebar-detail))
+                                'face (tmuxel-sidebar--index-face (tmuxel-pane-active pane)))
                     " " (tmuxel-sidebar--glyph (car status)) " "
                     (tmuxel--icon-prefix 'pane pane)
                     (tmuxel-sidebar--status-text status))
-            0)))))
+            0))
+     'tmuxel-depth 2)))
 
-(defun tmuxel-sidebar--insert-window (snap window)
+(defun tmuxel-sidebar--index-face (active)
+  "Return the face of the index of a window or pane, ACTIVE or not."
+  (if active 'tmuxel-sidebar-name 'tmuxel-sidebar-number))
+
+(defun tmuxel-sidebar--insert-window (snap window last)
   "Insert the row of WINDOW of SNAP and, unfolded, its panes.
+LAST is non-nil for the last window of its session.
 A one-pane window shows its pane's status on its own row instead of a
 pane row."
   (let* ((panes (tmuxel-snapshot-window-panes snap (tmuxel-window-session-id window)
@@ -1084,28 +1229,32 @@ pane row."
          (wid (tmuxel-window-id window))
          (mark (tmuxel-sidebar--mark wid))
          (name (concat (propertize (format "%d" (tmuxel-window-index window))
-                                   'face (if (tmuxel-window-active window)
-                                             'tmuxel-sidebar-name 'tmuxel-sidebar-detail))
+                                   'face (tmuxel-sidebar--index-face
+                                          (tmuxel-window-active window)))
                        " " (tmuxel-sidebar--glyph kind) " "
                        (if (and single panes)
                            (tmuxel--icon-prefix 'pane (car panes))
                          (tmuxel--icon-prefix 'window window))
                        (propertize (tmuxel-window-name window)
-                                   'face (if mark 'tmuxel-sidebar-name 'default)))))
+                                   'face (if mark '(tmuxel-sidebar-name tmuxel-sidebar-window)
+                                           'tmuxel-sidebar-window)))))
     (tmuxel-sidebar--row
      (tmuxel-window-target window) mark
      (if single
          (list (tmuxel-sidebar--fit-right
-                (concat "     " name)
+                (concat (tmuxel-sidebar--branch "" last) name)
                 (if panes (tmuxel-sidebar--status-text
                            (tmuxel-sidebar-pane-status (car panes)))
                   "")))
        (list (tmuxel-sidebar--fit
-              (concat "   " (tmuxel-sidebar--fold-glyph 'window wid) " " name)
-              (propertize (format "%d panes" (length panes)) 'face 'tmuxel-sidebar-detail))))
-     'tmuxel-fold (and (not single) wid) 'tmuxel-fold-type 'window)
+              (concat (tmuxel-sidebar--branch "" last (tmuxel-sidebar--fold-glyph 'window wid))
+                      name)
+              (propertize (format "%d panes" (length panes)) 'face 'tmuxel-sidebar-number))))
+     'tmuxel-depth 1 'tmuxel-fold (and (not single) wid) 'tmuxel-fold-type 'window)
     (unless (or single (tmuxel-sidebar--folded-p 'window wid))
-      (dolist (p panes) (tmuxel-sidebar--insert-pane p)))))
+      (cl-loop with trunk = (tmuxel-sidebar--trunk "" last)
+               for (p . more) on panes
+               do (tmuxel-sidebar--insert-pane p trunk (not more))))))
 
 (defun tmuxel-sidebar--insert-session (snap s)
   "Insert session S of SNAP and, unfolded, its windows."
@@ -1125,20 +1274,23 @@ pane row."
             (concat " " (tmuxel-sidebar--fold-glyph 'session sid) " "
                     (tmuxel-sidebar--glyph kind) " "
                     (tmuxel--icon-prefix 'session s)
-                    (propertize (tmuxel-session-name s) 'face 'tmuxel-sidebar-name))
+                    (propertize (tmuxel-session-name s) 'face 'tmuxel-sidebar-session))
             (propertize (concat (tmuxel--count (length windows) "window")
                                 (if (> (or (tmuxel-session-attached s) 0) 0)
                                     " · attached" ""))
-                        'face 'tmuxel-sidebar-detail))
+                        'face 'tmuxel-sidebar-number))
            (tmuxel-sidebar--clip
-            (propertize (concat "     " (tmuxel-sidebar--join
-                                         (and path (abbreviate-file-name path))
-                                         (and (not (string-empty-p branch)) branch)))
-                        'face 'tmuxel-sidebar-detail)
+            (concat (tmuxel-sidebar--pad
+                     "" (and windows (not (tmuxel-sidebar--folded-p 'session sid))))
+                    (propertize (tmuxel-sidebar--join
+                                 (and path (abbreviate-file-name path))
+                                 (and (not (string-empty-p branch)) branch))
+                                'face 'tmuxel-sidebar-detail))
             0))
-     'tmuxel-fold sid 'tmuxel-fold-type 'session)
+     'tmuxel-depth 0 'tmuxel-fold sid 'tmuxel-fold-type 'session)
     (unless (tmuxel-sidebar--folded-p 'session sid)
-      (dolist (w windows) (tmuxel-sidebar--insert-window snap w)))))
+      (cl-loop for (w . more) on windows
+               do (tmuxel-sidebar--insert-window snap w (not more))))))
 
 (defun tmuxel-sidebar--main-window ()
   "Return the window you were last in, leaving side windows out.
@@ -1171,23 +1323,31 @@ SECTION, `agents' or `tmux', folds on it."
                      (propertize title 'face 'tmuxel-sidebar-heading))
              (or right ""))
             "\n")
+    (add-face-text-property start (point) 'tmuxel-sidebar-heading-line t)
     (add-text-properties start (point) `(tmuxel-fold ,section tmuxel-fold-type ,section
                                          mouse-face highlight help-echo "TAB: fold"))))
 
 (defun tmuxel-sidebar--extent (snap)
   "Return how much there is in SNAP: \"4s 18w 25p\".
-That is its sessions, windows and panes; a window linked into several
+That is its sessions, windows and panes, with icons for the letters
+when `tmuxel-icon-functions' has them; a window linked into several
 sessions counts once.  The rows held or marked come before it."
-  (let ((panes (tmuxel-sidebar--real-panes snap)))
+  (let* ((panes (tmuxel-sidebar--real-panes snap))
+         (count (lambda (kind n letter)
+                  (if-let* ((icon (tmuxel-icon kind)))
+                      (format "%s %d" icon n)
+                    (format "%d%s" n letter)))))
     (tmuxel-sidebar--join
      (and tmuxel-sidebar--held
           (format "holding %d" (length tmuxel-sidebar--held)))
      (and tmuxel-sidebar--marked
           (format "%d marked" (length tmuxel-sidebar--marked)))
-     (format "%ds %dw %dp"
-             (length (tmuxel-snapshot-sessions snap))
-             (length (seq-uniq (mapcar #'tmuxel-pane-window-id panes)))
-             (length panes)))))
+     (string-join
+      (list (funcall count 'sessions (length (tmuxel-snapshot-sessions snap)) "s")
+            (funcall count 'windows
+                     (length (seq-uniq (mapcar #'tmuxel-pane-window-id panes))) "w")
+            (funcall count 'panes (length panes) "p"))
+      (if (tmuxel-icon 'sessions) "  " " ")))))
 
 (defun tmuxel-sidebar--render (snap)
   "Fill the current buffer with the sidebar of SNAP."
@@ -1195,11 +1355,12 @@ sessions counts once.  The rows held or marked come before it."
          (tmuxel-sidebar--companions (tmuxel-sidebar--companion-table snap))
          ;; Its column comes out of every line's room.
          (tmuxel-sidebar--width (- (or tmuxel-sidebar--width tmuxel-sidebar-width)
-                                   (if tmuxel-sidebar--companions 1 0)))
+                                   (if (and tmuxel-sidebar-bars tmuxel-sidebar--companions)
+                                       1 0)))
          (tmuxel--extras (list :branches (make-hash-table :test #'equal)))
          (agents (tmuxel-sidebar-agents snap))
          (sessions (tmuxel--sort-sessions (tmuxel-snapshot-sessions snap))))
-    (tmuxel-sidebar--heading 'agents "agents" (tmuxel-agent-summary))
+    (tmuxel-sidebar--heading 'agents "agents" (or (tmuxel-agent-summary) (tmuxel-agent-summary t)))
     (unless (tmuxel-sidebar--folded-p 'agents 'agents)
       (if agents
           (dolist (node agents)
@@ -1207,7 +1368,7 @@ sessions counts once.  The rows held or marked come before it."
         (insert (propertize "   none" 'face 'tmuxel-sidebar-detail) "\n")))
     (insert "\n")
     (tmuxel-sidebar--heading
-     'tmux "tmux" (propertize (tmuxel-sidebar--extent snap) 'face 'tmuxel-sidebar-detail))
+     'tmux "tmux" (propertize (tmuxel-sidebar--extent snap) 'face 'tmuxel-sidebar-number))
     (unless (tmuxel-sidebar--folded-p 'tmux 'tmux)
       (dolist (s sessions)
         (tmuxel-sidebar--insert-session snap s)))))
@@ -1294,7 +1455,14 @@ Nothing is touched when the text would not change."
         (setq tmuxel-agent-counts (tmuxel-agent--count snap)))
       (let* ((win (get-buffer-window buffer t))
              (text (let ((tmuxel-sidebar--width
-                          (if win (window-max-chars-per-line win) tmuxel-sidebar-width)))
+                          (if win (window-max-chars-per-line win) tmuxel-sidebar-width))
+                         (tmuxel--remapping
+                          ;; The rest, hundreds with dimmer.el, has no say
+                          ;; in the size of a glyph.
+                          (when-let* ((default (assq 'default
+                                                     (buffer-local-value
+                                                      'face-remapping-alist buffer))))
+                            (list default))))
                      (with-temp-buffer
                        (tmuxel-sidebar--render snap)
                        (buffer-string)))))
@@ -1312,7 +1480,8 @@ Nothing is touched when the text would not change."
               (goto-char (tmuxel-sidebar--restore here))
               (pcase-dolist (`(,w ,place ,start) places)
                 (set-window-start w (min start (point-max)) t)
-                (set-window-point w (tmuxel-sidebar--restore place))))))))))
+                (set-window-point w (tmuxel-sidebar--restore place)))
+              (run-hooks 'tmuxel-sidebar-redraw-hook))))))))
 
 ;;;; Keeping it current
 
@@ -1518,14 +1687,9 @@ Both sections open; point stays on its row, or the row that now holds it."
   (interactive)
   (tmuxel-sidebar-show-level (pcase (tmuxel-sidebar--level) (1 2) (2 3) (_ 1))))
 
-(defun tmuxel-sidebar--indent (pos)
-  "Return the column the text of the row at POS begins at."
-  (save-excursion
-    (goto-char pos)
-    ;; The column of the shown-bar, and the companion bar's.
-    (forward-char (if tmuxel-sidebar-companion-function 2 1))
-    (skip-chars-forward " ")
-    (current-column)))
+(defun tmuxel-sidebar--depth (pos)
+  "Return how deep in the tree the row at POS is, 0 at the top."
+  (or (get-text-property pos 'tmuxel-depth) 0))
 
 (defun tmuxel-sidebar-up ()
   "Go to the row the row at point is under: its window, session or agent."
@@ -1536,8 +1700,8 @@ Both sections open; point stays on its row, or the row that now holds it."
                                       (get-text-property (point) 'tmuxel-target)))
                              starts)
                    (user-error "Not on a row")))
-         (indent (tmuxel-sidebar--indent here))
-         (parent (seq-find (lambda (pos) (< (tmuxel-sidebar--indent pos) indent))
+         (depth (tmuxel-sidebar--depth here))
+         (parent (seq-find (lambda (pos) (< (tmuxel-sidebar--depth pos) depth))
                            (reverse (seq-filter (lambda (pos) (< pos here)) starts)))))
     (if parent (goto-char parent) (user-error "At the top"))))
 
@@ -1692,7 +1856,8 @@ On a session, move the session one place later in the list."
 
 (defconst tmuxel-sidebar-key-help
   '(("RET" . "open") ("o" . "open other") ("TAB" . "fold") ("S-TAB" . "fold levels")
-    ("1 2 3" . "level") ("^" . "up a row") ("c" . "new window")
+    ("1 2 3" . "level") ("^" . "up a row") ("N P" . "next, previous agent or session")
+    ("c" . "new window")
     ("C" . "new session") ("r" . "rename") ("D" . "kill") ("m" . "mark")
     ("u" . "unmark") ("U" . "unmark all") ("w" . "pick up") ("y" . "drop after")
     ("Y" . "drop before") ("M" . "move to") ("<" . "up") (">" . "down")
@@ -1849,6 +2014,40 @@ They go after it, or with BEFORE (a prefix argument) before it; see
   (interactive "p")
   (tmuxel-sidebar--move (- n)))
 
+(defun tmuxel-sidebar--top-starts ()
+  "Return where each section heading, and each row right under one, begins."
+  (save-excursion
+    (goto-char (point-min))
+    (let (starts prev)
+      (while (not (eobp))
+        (let* ((target (get-text-property (point) 'tmuxel-target))
+               (depth (get-text-property (point) 'tmuxel-depth)))
+          (when (if target
+                    (and (eql depth 0) (not (equal target prev)))
+                  (memq (get-text-property (point) 'tmuxel-fold) '(agents tmux)))
+            (push (point) starts))
+          (setq prev target))
+        (forward-line 1))
+      (nreverse starts))))
+
+(defun tmuxel-sidebar-next-top (n)
+  "Move to the next agent, session or section heading; with N, the Nth.
+What is under them, such as subagents, windows and panes, is skipped."
+  (interactive "p")
+  (let* ((bol (line-beginning-position))
+         (starts (tmuxel-sidebar--top-starts))
+         (ahead (if (> n 0)
+                    (seq-filter (lambda (pos) (> pos bol)) starts)
+                  (nreverse (seq-filter (lambda (pos) (< pos bol)) starts)))))
+    (when (and ahead (/= n 0))
+      (goto-char (nth (1- (min (abs n) (length ahead))) ahead)))))
+
+(defun tmuxel-sidebar-previous-top (n)
+  "Move to the previous agent, session or section heading; with N, the Nth.
+From inside one, its own row is the first."
+  (interactive "p")
+  (tmuxel-sidebar-next-top (- n)))
+
 (defvar-keymap tmuxel-sidebar-mode-map
   :doc "Keymap of `tmuxel-sidebar-mode'.
 Evil's normal state shadows these keys; to use them there, bind them
@@ -1864,6 +2063,8 @@ in this map with `evil-define-key*' for the normal state."
   "^" #'tmuxel-sidebar-up
   "n" #'tmuxel-sidebar-next
   "p" #'tmuxel-sidebar-previous
+  "N" #'tmuxel-sidebar-next-top
+  "P" #'tmuxel-sidebar-previous-top
   "." #'tmuxel-sidebar-act
   "a" #'tmuxel-agent-next
   "g" #'tmuxel-sidebar-refresh
@@ -1900,6 +2101,7 @@ in this map with `evil-define-key*' for the normal state."
   (setq-local truncate-lines t
               revert-buffer-function (lambda (&rest _) (tmuxel-sidebar-refresh)))
   (setq-local mode-line-format nil)
+  (face-remap-add-relative 'default 'tmuxel-sidebar)
   (add-hook 'kill-buffer-hook #'tmuxel-sidebar--stop nil t))
 
 ;;;###autoload

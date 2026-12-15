@@ -114,7 +114,9 @@ A plist: :commands maps a tty to its foreground command line, and
 ;;;; Icons
 
 (defcustom tmuxel-icons
-  '((fold-open "▼" "v") (fold-closed "▶" ">") (branch "↳" ">")
+  '((fold-open "▼" "v") (fold-closed "▶" ">")
+    (tree-tee "├─" "|-") (tree-end "└─" "`-") (tree-bar "│" "|") (tree-dash "─" "-")
+    (gauge-full "━" "=") (gauge-rest "─" "-")
     (blocked "◆" "!") (failed "✗" "x") (done "✓" "+")
     (bell "⚑" "■" "!") (working "●" "*") (running "●" "*")
     (agent "◇" "∙" "?") (serving "◉" "♦" "@") (activity "•" ".")
@@ -124,9 +126,12 @@ The first candidate that keeps its line as high as plain text is
 used (see `tmuxel--glyph'); the last should be ASCII.  KIND is a
 status kind (`blocked', `failed', `done', `bell', `working',
 `running', `agent', `serving', `activity', `ok', `idle'), a fold
-marker (`fold-open', `fold-closed') or `branch', which leads a
-subagent's row.  Kinds without an entry, such as `session', get no
-icon unless `tmuxel-icon-functions' gives one."
+marker (`fold-open', `fold-closed'), a piece of the sidebar's tree
+\(`tree-tee' and `tree-end', two columns wide, lead to a row with and
+without another below it; `tree-bar' and `tree-dash' lengthen them) or
+of its gauge (`gauge-full', `gauge-rest').  Kinds without an entry,
+such as `session', get no icon unless `tmuxel-icon-functions' gives
+one."
   :type '(alist :key-type symbol :value-type (repeat string))
   :group 'tmuxel)
 
@@ -142,6 +147,8 @@ OBJECT nil, or one of these, with OBJECT what it names:
   `agent-pane' the `tmuxel-pane' a coding agent runs in
   `task'     a subagent or background command: a plist with :kind
              \"agent\" or \"bash\" (see `tmuxel-sidebar-tasks')
+  `sessions', `windows', `panes' nil; stands before their number in
+             the sidebar's tmux heading, which has letters without it
 
 A function that knows nothing of KIND returns nil.  This is the place
 for an icon font: with nothing here, tmuxel draws only `tmuxel-icons'.
@@ -168,6 +175,21 @@ See `tmuxel-icon-functions' and `tmuxel-icons'."
 (defvar tmuxel--glyph-cache (make-hash-table :test #'equal)
   "Memo of `tmuxel--glyph', keyed on the default font and the candidates.")
 
+(defvar tmuxel--remapping nil
+  "The `face-remapping-alist' of the buffer glyphs are measured for.
+A buffer can have a font and a size of its own.")
+
+(defun tmuxel--font-key ()
+  "Return what the measure of a glyph depends on, as a memo key."
+  (list (face-font 'default) tmuxel--remapping
+        (and tmuxel--remapping
+             (mapcar (lambda (spec)
+                       (and (symbolp spec) (facep spec)
+                            (list (face-attribute spec :family nil t)
+                                  (face-attribute spec :height nil t)
+                                  (face-attribute spec :fontset nil t))))
+                     (ensure-list (cdr (assq 'default tmuxel--remapping)))))))
+
 (defun tmuxel--glyph-native-p (glyph)
   "Return non-nil if a line with GLYPH is no taller than plain text.
 Measured, in the default and the bold face: the selected row of a
@@ -188,7 +210,7 @@ The last candidate should be plain ASCII.  On a text terminal,
 where every row is one cell high, the first candidate is used."
   (if (not (display-graphic-p))
       (car candidates)
-    (let ((key (cons (face-font 'default) candidates)))
+    (let ((key (cons (tmuxel--font-key) candidates)))
       (with-memoization (gethash key tmuxel--glyph-cache)
         (or (seq-find #'tmuxel--glyph-native-p candidates)
             (car (last candidates)))))))
@@ -199,6 +221,7 @@ where every row is one cell high, the first candidate is used."
 (defun tmuxel--line-height (string)
   "Return the pixel height of the line STRING lays out to."
   (with-temp-buffer
+    (setq-local face-remapping-alist (copy-tree tmuxel--remapping))
     (insert string)
     (cdr (buffer-text-pixel-size nil (selected-window)))))
 
@@ -208,7 +231,7 @@ A char the frame's font lacks is drawn by a fallback font, and the
 bold of the selected row can pick a different, taller fallback.  The
 face pins CH's weight and slant to the default's, and shrinks it
 when even that font is taller than a line of plain text."
-  (let ((key (cons (face-font 'default) ch)))
+  (let ((key (cons (tmuxel--font-key) ch)))
     (with-memoization (gethash key tmuxel--steady-cache)
       (unless (tmuxel--glyph-native-p (string ch))
         (let* ((line (tmuxel--line-height "a"))

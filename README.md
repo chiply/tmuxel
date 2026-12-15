@@ -173,6 +173,9 @@ Not on the map, for your own bindings: `tmuxel-send-region`,
 
 ## The sidebar
 
+(To set it in fonts and colours of your own, see
+[Styling the sidebar](#styling-the-sidebar).)
+
 `M-x tmuxel-sidebar` toggles a side window with two sections. **agents**
 lists every coding agent in a pane. **tmux** lists every session, window
 and pane, each with a status, and its heading counts them, folded or
@@ -197,6 +200,7 @@ plain frame and as the theme's own hues elsewhere.
 | `TAB` | fold or unfold the section, session, window or agent at point (on a pane, its window) |
 | `S-TAB`, `1` `2` `3` | fold the whole tree to a level: sessions and agents, windows, everything |
 | `^` | go to the row this one is under |
+| `N` / `P` | next / previous agent, session or section heading, past what is under them |
 | `c`, `C` | new window in the session at point (opened), new session |
 | `r` | rename the session or window; set a pane's title |
 | `D` | kill the session, window or pane, or every marked row (asks first) |
@@ -347,6 +351,13 @@ together.
                                                 default-directory))))
                   (window-list))))
 ```
+
+To show this some other way, in the window margin for example, set
+`tmuxel-sidebar-bars` to nil. The rows say what is on screen in text
+properties: `tmuxel-shown` is `selected` for the terminal you are in and
+`shown` for others on screen, and `tmuxel-companion` is t where the
+companion is. `tmuxel-sidebar-redraw-hook` runs in the sidebar after
+each redraw, to draw from them.
 
 ## Bridging Emacs and tmux
 
@@ -530,6 +541,11 @@ example, with [nerd-icons](https://github.com/rainstormstudio/nerd-icons.el):
 (add-hook 'tmuxel-icon-functions #'my-tmuxel-icon)
 ```
 
+`sessions`, `windows` and `panes` stand before their numbers in the
+sidebar's tmux heading (`4s 18w 25p` without them), and `tree-tee`,
+`tree-end`, `tree-bar` and `tree-dash` draw its tree. `╰─` for
+`tree-end` rounds the corners, for example.
+
 A status icon takes its state's face, so an icon font's glyph keeps
 the theme's colours. `tmuxel-candidate-icon` gives a candidate's icon
 for completion UIs: icons stay out of the candidate's text, so they
@@ -545,6 +561,46 @@ which also covers `consult-buffer`:
 
 (with `all-the-icons-completion`, the method is
 `all-the-icons-completion-get-icon`).
+
+
+### Styling the sidebar
+
+Everything a row can name has a face of its own:
+
+| Face | For |
+|---|---|
+| `tmuxel-sidebar` | the whole buffer, under all the others |
+| `tmuxel-sidebar-heading`, `-heading-line` | a section's title; its whole line |
+| `tmuxel-sidebar-agent`, `-session` | names of agents, of tmux sessions |
+| `tmuxel-sidebar-subagent`, `-command` | what a subagent was asked; a background command |
+| `tmuxel-sidebar-window` | names of tmux windows |
+| `tmuxel-sidebar-number` | ages, costs, counts, indexes |
+| `tmuxel-sidebar-model`, `-detail` | an agent's model; paths and other details |
+| `tmuxel-sidebar-tree`, `-fold` | the lines of the tree; the fold markers |
+
+So each can have a font too. Columns and line heights stay even as long
+as the fonts share their metrics, as the five families of
+[Monaspace](https://monaspace.githubnext.com) do. Give `tmuxel-sidebar`
+one of them, so that the buffer's grid is theirs:
+
+```elisp
+(with-eval-after-load 'tmuxel-sidebar
+  (set-face-attribute 'tmuxel-sidebar nil :family "Monaspace Neon")
+  (set-face-attribute 'tmuxel-sidebar-heading nil :family "Monaspace Xenon")
+  (set-face-attribute 'tmuxel-sidebar-agent nil :family "Monaspace Argon")
+  (set-face-attribute 'tmuxel-sidebar-subagent nil :family "Monaspace Radon")
+  (set-face-attribute 'tmuxel-sidebar-number nil :family "Monaspace Krypton")
+  ;; A band across each heading.
+  (set-face-attribute 'tmuxel-sidebar-heading-line nil
+                      :background "gray90" :extend t))
+```
+
+Emacs picks the font of an icon from the fontset, whatever the face's
+family. To have the sidebar's font draw them, give `tmuxel-sidebar` a
+`:fontset` that maps the icons' ranges to it.
+
+`tmuxel-sidebar-gauge`, a number of cells, draws an agent's context use
+as a bar: `━━━── 57%` in place of `ctx 57%`.
 
 ## Customization
 
