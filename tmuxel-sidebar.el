@@ -355,6 +355,25 @@ a node not here is as `tmuxel-sidebar-initially-folded' says.")
 It takes the place of \"ctx\" before the percentage."
   :type '(choice (const :tag "No gauge" nil) natnum))
 
+;; The frames are shown by overlays: text properties would make every
+;; frame a change of the buffer, and the next redraw a change too.
+
+(defcustom tmuxel-sidebar-spinner nil
+  "Frames of a spinner in place of the icon of whatever is working, or nil.
+A list of strings, shown in turn, `tmuxel-sidebar-spinner-interval'
+seconds each.  They should be as wide and as high as the icon, or rows
+will shift: check that the font of the sidebar has them."
+  :type '(choice (const :tag "No spinner" nil)
+                 (const :tag "Half circle" ("◐" "◓" "◑" "◒"))
+                 (const :tag "Line" ("|" "/" "-" "\\"))
+                 (repeat :tag "Frames" string)))
+
+(defcustom tmuxel-sidebar-spinner-interval 0.25
+  "Seconds each frame of `tmuxel-sidebar-spinner' shows.
+Every frame has Emacs redisplay the sidebar, however many spinners
+there are, so a small value costs the most."
+  :type 'number)
+
 (defvar tmuxel-sidebar--width nil
   "Width of the window being rendered for, while rendering.")
 
@@ -427,7 +446,75 @@ icon font's family still applies."
     (add-face-text-property 0 (length icon)
                             (or (tmuxel-sidebar--face kind) 'tmuxel-sidebar-idle)
                             nil icon)
-    icon))
+    (if (eq kind 'working)
+        (propertize icon 'tmuxel-spinner t)
+      icon)))
+
+;;;; Spinner
+
+(defvar tmuxel-sidebar--spinner-timer nil
+  "Timer of the spinner's next frame, or nil while nothing spins.")
+
+(defvar tmuxel-sidebar--spinner-frame 0
+  "How many frames the spinner has shown.")
+
+(defvar-local tmuxel-sidebar--spinners nil
+  "Overlays showing the spinner, one for each working row.")
+
+(defun tmuxel-sidebar--spinner-string ()
+  "Return the frame of the spinner to show now."
+  (nth (mod tmuxel-sidebar--spinner-frame (length tmuxel-sidebar-spinner))
+       tmuxel-sidebar-spinner))
+
+(defun tmuxel-sidebar--spin-stop ()
+  "Stop the spinner's timer."
+  (when (timerp tmuxel-sidebar--spinner-timer)
+    (cancel-timer tmuxel-sidebar--spinner-timer))
+  (setq tmuxel-sidebar--spinner-timer nil))
+
+(defun tmuxel-sidebar--spin-place ()
+  "Put the spinner on every working row of the current buffer.
+For after its text was replaced."
+  (mapc #'delete-overlay tmuxel-sidebar--spinners)
+  (setq tmuxel-sidebar--spinners nil)
+  (when tmuxel-sidebar-spinner
+    (let ((pos (point-min)))
+      (while (setq pos (text-property-any pos (point-max) 'tmuxel-spinner t))
+        (let* ((end (next-single-property-change pos 'tmuxel-spinner nil (point-max)))
+               (ov (make-overlay pos end nil t)))
+          (overlay-put ov 'display (tmuxel-sidebar--spinner-string))
+          (push ov tmuxel-sidebar--spinners)
+          (setq pos end))))))
+
+(defun tmuxel-sidebar--spin-start ()
+  "Start the spinner's timer if a spinner is to be seen and it is not running."
+  ;; The option was turned on or off since the text last changed.
+  (unless (eq (null tmuxel-sidebar-spinner) (null tmuxel-sidebar--spinners))
+    (tmuxel-sidebar--spin-place))
+  (when (and tmuxel-sidebar-spinner
+             tmuxel-sidebar--spinners
+             (not tmuxel-sidebar--spinner-timer)
+             (get-buffer-window nil 'visible))
+    (setq tmuxel-sidebar--spinner-timer
+          (run-with-timer tmuxel-sidebar-spinner-interval
+                          tmuxel-sidebar-spinner-interval
+                          #'tmuxel-sidebar--spin))))
+
+(defun tmuxel-sidebar--spin ()
+  "Show the next frame of the spinner, or stop when there is none to see.
+The next redraw of a visible sidebar starts it again."
+  (let ((buffer (get-buffer tmuxel-sidebar-buffer-name)))
+    (if (not (and tmuxel-sidebar-spinner
+                  buffer
+                  (buffer-local-value 'tmuxel-sidebar--spinners buffer)
+                  (get-buffer-window buffer 'visible)))
+        (tmuxel-sidebar--spin-stop)
+      ;; Hold still while a minibuffer is in use.
+      (unless (active-minibuffer-window)
+        (setq tmuxel-sidebar--spinner-frame (1+ tmuxel-sidebar--spinner-frame))
+        (let ((frame (tmuxel-sidebar--spinner-string)))
+          (dolist (ov (buffer-local-value 'tmuxel-sidebar--spinners buffer))
+            (overlay-put ov 'display frame)))))))
 
 ;;;; Probe: ps and lsof
 
@@ -1607,7 +1694,9 @@ Nothing is touched when the text would not change."
               (when (eq (window-buffer) buffer)
                 (cond ((bound-and-true-p hl-line-mode) (hl-line-highlight))
                       ((bound-and-true-p global-hl-line-mode) (global-hl-line-highlight))))
-              (run-hooks 'tmuxel-sidebar-redraw-hook))))))))
+              (tmuxel-sidebar--spin-place)
+              (run-hooks 'tmuxel-sidebar-redraw-hook)))
+          (tmuxel-sidebar--spin-start))))))
 
 (defun tmuxel-sidebar--entry-range ()
   "Return the bounds of all lines of the row at point, for `hl-line-mode'.
@@ -1675,6 +1764,7 @@ The `ps'/`lsof' probe runs too; its result redraws when it arrives."
   (remove-hook 'window-selection-change-functions #'tmuxel-sidebar--on-selection)
   (remove-hook 'window-buffer-change-functions #'tmuxel-sidebar--on-selection)
   (when (timerp tmuxel-sidebar--timer) (cancel-timer tmuxel-sidebar--timer))
+  (tmuxel-sidebar--spin-stop)
   (setq tmuxel-sidebar--timer nil tmuxel-sidebar--snap nil))
 
 ;;;; Commands

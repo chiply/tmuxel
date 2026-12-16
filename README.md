@@ -606,6 +606,18 @@ family. To have the sidebar's font draw them, give `tmuxel-sidebar` a
 `tmuxel-sidebar-gauge`, a number of cells, draws an agent's context use
 as a bar: `━━━── 57%` in place of `ctx 57%`.
 
+`tmuxel-sidebar-spinner` animates the icon of whatever is working. It is
+a list of frames, each as wide and high as an icon in the sidebar's font:
+
+```elisp
+(setq tmuxel-sidebar-spinner '("◐" "◓" "◑" "◒")
+      tmuxel-sidebar-spinner-interval 0.25) ; seconds a frame
+```
+
+Its timer runs only while the sidebar is visible and something works.
+Every frame is a redisplay, so a shorter interval costs more; the number
+of spinners hardly matters.
+
 `tmuxel-sidebar-fade` lists faces for the names of agents idle for long,
 so that the fresh ones stand out:
 

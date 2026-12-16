@@ -1232,6 +1232,48 @@ The defaults come last: of repeated keywords the first one counts."
       (should (equal (substring-no-properties (tmuxel-sidebar--context 95)) "━━━━─ 95%"))
       (should (equal (substring-no-properties (tmuxel-sidebar--context 100)) "━━━━━ 100%")))))
 
+(ert-deftest tmuxel-test-sidebar-spinner ()
+  "The spinner covers working icons only, and stops when there is none to see."
+  (let ((tmuxel-sidebar-buffer-name " *tmuxel-test-spinner*")
+        (tmuxel-sidebar-spinner '("a" "b"))
+        (tmuxel-sidebar--spinner-frame 0)
+        (tmuxel-sidebar--spinner-timer nil)
+        (visible t))
+    (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) visible)))
+      (with-current-buffer (get-buffer-create tmuxel-sidebar-buffer-name)
+        (unwind-protect
+            (let ((shown (lambda ()
+                           (mapcar (lambda (ov) (overlay-get ov 'display))
+                                   tmuxel-sidebar--spinners))))
+              (insert (tmuxel-sidebar--glyph 'working) " one\n"
+                      (tmuxel-sidebar--glyph 'done) " two\n"
+                      (tmuxel-sidebar--glyph 'working) " three\n")
+              (tmuxel-sidebar--spin-place)
+              (should (equal (funcall shown) '("a" "a")))
+              (tmuxel-sidebar--spin-start)
+              (should (timerp tmuxel-sidebar--spinner-timer))
+              (set-buffer-modified-p nil)
+              (tmuxel-sidebar--spin)
+              (should (equal (funcall shown) '("b" "b")))
+              (should-not (buffer-modified-p))
+              ;; Out of sight: the timer ends, and a redraw starts it again.
+              (setq visible nil)
+              (tmuxel-sidebar--spin)
+              (should-not tmuxel-sidebar--spinner-timer)
+              (tmuxel-sidebar--spin-start)
+              (should-not tmuxel-sidebar--spinner-timer)
+              (setq visible t)
+              (tmuxel-sidebar--spin-start)
+              (should tmuxel-sidebar--spinner-timer)
+              ;; Turned off: the icons are back.
+              (setq tmuxel-sidebar-spinner nil)
+              (tmuxel-sidebar--spin-start)
+              (should-not tmuxel-sidebar--spinners)
+              (tmuxel-sidebar--spin)
+              (should-not tmuxel-sidebar--spinner-timer))
+          (tmuxel-sidebar--spin-stop)
+          (kill-buffer tmuxel-sidebar-buffer-name))))))
+
 (ert-deftest tmuxel-test-sidebar-agent-name ()
   "A session name published cut short comes whole from the title."
   (let ((label (lambda (session title)
