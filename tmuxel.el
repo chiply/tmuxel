@@ -86,6 +86,7 @@
 (require 'tmuxel-embark)
 (require 'tmuxel-send)
 (require 'tmuxel-capture)
+(require 'tmuxel-org)
 (require 'tmuxel-paste)
 (require 'tmuxel-project)
 (require 'tmuxel-list)
@@ -150,6 +151,7 @@ With prefix argument ACT, choose an action to run on it instead."
   "X" #'tmuxel-send-string
   "t" #'tmuxel-send-set-target
   "y" #'tmuxel-capture
+  "o" #'tmuxel-to-org
   "P" #'tmuxel-yank
   "Y" #'tmuxel-copy-to-tmux
   "j" #'tmuxel-project

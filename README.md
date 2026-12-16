@@ -158,6 +158,7 @@ shrunk to fit. Moving through the list never makes rows jump.
 | `X` | `tmuxel-send-string` | type text to send to a window |
 | `t` | `tmuxel-send-set-target` | choose the pane this buffer (and project) sends to |
 | `y` | `tmuxel-capture` | a pane's output in a searchable buffer |
+| `o` | `tmuxel-to-org` | all of a window's text in an editable Org buffer, point where it was ([more](#a-windows-text-in-org)) |
 | `P` | `tmuxel-yank` | yank one of tmux's paste buffers |
 | `Y` | `tmuxel-copy-to-tmux` | copy the region (or latest kill) to tmux |
 | `c` / `C` | `tmuxel-new-window` / `tmuxel-new-session` | |
@@ -172,6 +173,27 @@ window. With `C-u`, they prompt instead.
 Not on the map, for your own bindings: `tmuxel-send-region`,
 `tmuxel-send-line`, `tmuxel-send-buffer`, `tmuxel-swap-window`,
 `tmuxel-kill-ring-mode`.
+
+### A window's text in Org
+
+A terminal shows one screen of text, already wrapped and indented by the
+program in it. `tmuxel-to-org` puts all of it in an ordinary Org buffer to
+search, edit and copy from. Point lands on the text it was on in the
+terminal, also when you had scrolled back. The same command there returns
+to the terminal. The buffer visits no file; `C-x C-w` saves it in one.
+
+For Claude Code the text comes from the session's transcript: what the
+agent wrote, unwrapped, its Markdown turned into Org, from the very start.
+Each prompt of yours is a heading, and tool calls are folded drawers
+(`tmuxel-org-tool-lines`; 0 leaves them out). This needs the transcript's
+path in a pane option, which a hook can set from the `transcript_path` it
+is given:
+
+    tmux set -p -t "$TMUX_PANE" @agent_transcript "$transcript_path"
+
+Other windows give tmux's history, and the lines that tmux wrapped are
+joined. An agent without a transcript wraps its own lines; those are joined
+as well where that looks right, which is a guess.
 
 ## The sidebar
 

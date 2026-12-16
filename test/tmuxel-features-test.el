@@ -238,6 +238,104 @@
               (should (= (length tabulated-list-entries) 2)))
           (kill-buffer buf))))))
 
+(ert-deftest tmuxel-test-org-markdown ()
+  "Markdown becomes Org, and code is left alone."
+  (pcase-dolist
+      (`(,markdown ,org)
+       '(("a **b `x*y`** *c* ~~d~~ a_b 2*3*4" "a *b ~x*y~* /c/ +d+ a_b 2*3*4")
+         ("`a~b` `` `q` ``" "=a~b= ~`q`~")
+         ("see [docs](https://e.com/a_b), [f](x.el)"
+          "see [[https://e.com/a_b][docs]], [[file:x.el][f]]")
+         ("https://e.com/*a*" "https://e.com/*a*")
+         ("## T" "*** T")
+         ("* a\n  + b" "- a\n  - b")
+         ("> a\n> b\nc" "#+begin_quote\na\nb\n#+end_quote\nc")
+         ("| a | b |\n|---|:-:|" "| a | b |\n|---+---|")
+         ("```python\n* x\n# **y**\n```" "#+begin_src python\n,* x\n# **y**\n#+end_src")
+         ("```\nopen" "#+begin_example\nopen\n#+end_example")))
+    (should (equal (tmuxel-org--from-markdown markdown) org))))
+
+(ert-deftest tmuxel-test-org-unwrap ()
+  "Lines a program wrapped are joined, and no others."
+  (should (equal (tmuxel-org--unwrap
+                  '("  - one two three four" "    five" "  - six" "" "  short" "  line"
+                    "  │ one two three four │" "  │ five               │")
+                  26)
+                 '("- one two three four five" "- six" "" "short" "line"
+                   "│ one two three four │" "│ five               │"))))
+
+(defun tmuxel-test--transcript (file &rest messages)
+  "Write MESSAGES, lists of a type and content blocks, to transcript FILE."
+  (with-temp-file file
+    (insert "{\"type\":\"mode\",\"mode\":\"normal\"}\n")
+    (pcase-dolist (`(,type . ,content) messages)
+      (insert (json-serialize
+               `(:type ,type :message (:role ,type :content ,(if (stringp (car content))
+                                                                 (car content)
+                                                               (vconcat content)))))
+              "\n"))))
+
+(ert-deftest tmuxel-test-org ()
+  "A window's text in Org: an agent's from its transcript, point kept."
+  (tmuxel-test--with-server
+    (let* ((a2 (tmuxel-test--target "alpha" 1))
+           (pane (string-trim (tmuxel-test--tmux "display-message" "-p" "-t" a2 "#{pane_id}")))
+           (file (make-temp-file "tmuxel-transcript"))
+           (said "The quick brown fox jumps over the lazy dog, and then it goes home to sleep."))
+      (unwind-protect
+          (progn
+            ;; No agent: what is on the screen.
+            (let ((buffer (tmuxel-org-show a2)))
+              (with-current-buffer buffer
+                (should (derived-mode-p 'org-mode))
+                (should-not buffer-file-name)
+                (should-not buffer-read-only)
+                (should-not (buffer-modified-p))
+                (should (string-prefix-p "#+begin_example" (buffer-string)))
+                ;; Yours once you edit it: the next one is another.
+                (insert "mine"))
+              (let ((other (tmuxel-org-show a2)))
+                (should-not (eq other buffer))
+                (kill-buffer other))
+              (with-current-buffer buffer (set-buffer-modified-p nil))
+              (kill-buffer buffer))
+            (tmuxel-test--transcript
+             file
+             '("user" "Tell me.\nAll of it.")
+             `("assistant" (:type "text" :text ,(concat "**Well.** " said))
+               (:type "tool_use" :id "t1" :name "Bash"
+                      :input (:command "cat x" :description "Look")))
+             `("user" (:type "tool_result" :tool_use_id "t1"
+                             :content ,(concat said "\n* out\n:END:")))
+             '("user" "<task-notification>no</task-notification>")
+             '("assistant" (:type "text" :text "Done.")))
+            (tmuxel-test--tmux "set-option" "-p" "-t" pane "@agent_state" "idle")
+            (tmuxel-test--tmux "set-option" "-p" "-t" pane "@agent_transcript" file)
+            (let ((buffer (tmuxel-org-show a2)))
+              (with-current-buffer buffer
+                (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                               (concat "* Tell me.\nTell me.\nAll of it.\n\n"
+                                       "*Well.* " said "\n\n"
+                                       ":Bash:\nLook\n#+begin_src sh\ncat x\n#+end_src\n"
+                                       "#+begin_example\n" said "\n,* out\n,:END:\n"
+                                       "#+end_example\n:END:\n\nDone.\n\n")))
+                ;; From a wrapped, indented line of the screen, to the word;
+                ;; not to its copy in the tool's output.
+                (should (tmuxel-org--find
+                         '("⏺ Well. The quick brown fox jumps over" "  the lazy dog, and then it"
+                           "  goes home to sleep." "✻ Baked for 2s")
+                         1 11))
+                (should (looking-at-p "dog, and"))
+                (should (< (point) (save-excursion (goto-char (point-min))
+                                                   (search-forward ":Bash:"))))
+                ;; Decoration: the text above it.
+                (should (tmuxel-org--find '("  goes home to sleep." "✻ Baked for 2s") 1 3))
+                (should (looking-at-p "goes home"))
+                ;; The same command goes back.
+                (should (equal (car (eval (cadr (interactive-form 'tmuxel-to-org)) t)) a2)))
+              (kill-buffer buffer)))
+        (delete-file file)))))
+
 (provide 'tmuxel-features-test)
 
 ;;; tmuxel-features-test.el ends here
