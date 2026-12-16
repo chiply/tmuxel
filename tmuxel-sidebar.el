@@ -1959,49 +1959,107 @@ See `tmuxel-sidebar-count-idle'."
               pos (or (next-single-property-change pos 'tmuxel-target) (point-max)))))
     (nreverse starts)))
 
-(defun tmuxel-sidebar--find (target)
+(defun tmuxel-sidebar--section (pos)
+  "Return the section POS is in, `agents' or `tmux'."
+  (let ((tmux (tmuxel-sidebar--fold-pos 'tmux)))
+    (if (and tmux (>= pos tmux)) 'tmux 'agents)))
+
+(defun tmuxel-sidebar--find (target &optional section)
   "Return the start of TARGET's row, or nil.
+An agent's pane can have a row in both sections: SECTION, `agents' or
+`tmux', says which one is meant, the first by default.
 Not `text-property-any': it compares with `eq', and a target is a
 string that a redraw makes anew."
-  (seq-find (lambda (pos) (equal (get-text-property pos 'tmuxel-target) target))
+  (seq-find (lambda (pos)
+              (and (equal (get-text-property pos 'tmuxel-target) target)
+                   (or (null section) (eq section (tmuxel-sidebar--section pos)))))
             (tmuxel-sidebar--row-starts)))
 
+;; A cursor belongs to a row, not to a line: rows come and go above it.
+;; When its own row goes, it does what deleting a line does in an editor:
+;; the row below moves up to it, or it ends on the last one.
+
 (defun tmuxel-sidebar--place (pos)
-  "Return where POS is: (TARGET LINES-INTO-ROW COLUMN LINE).
-TARGET is the row's, or nil between rows; LINE is the line number."
+  "Return where POS is, for `tmuxel-sidebar--restore'.
+A plist: the :target of its row, how many lines :into the row it is, its
+:column, :line and :section, and the targets of the rows :after and
+:before it in that section, nearest first, with those it is :under.  On
+a heading, :heading is the section's."
   (save-excursion
     (goto-char pos)
     (let* ((target (get-text-property (point) 'tmuxel-target))
+           (fold (get-text-property (point) 'tmuxel-fold))
            (column (current-column))
            (line (line-number-at-pos))
-           (into (if target
-                     (let ((start (if (and (> (point) (point-min))
-                                           (equal (get-text-property (1- (point))
-                                                                     'tmuxel-target)
-                                                  target))
-                                      (or (previous-single-property-change
-                                           (point) 'tmuxel-target)
-                                          (point-min))
-                                    (point))))
-                       (count-lines start (line-beginning-position)))
-                   0)))
-      (list target into column line))))
+           (section (tmuxel-sidebar--section (line-beginning-position)))
+           (starts (and target (tmuxel-sidebar--row-starts)))
+           (start (and target
+                       (seq-find (lambda (p) (<= p pos)) (reverse starts))))
+           (rows (lambda (positions)
+                   (seq-keep (lambda (p) (and (eq section (tmuxel-sidebar--section p))
+                                              (get-text-property p 'tmuxel-target)))
+                             positions)))
+           (before (and target (reverse (seq-filter (lambda (p) (< p start)) starts)))))
+      (list :target target
+            :heading (and (null target) (memq fold '(agents tmux)) fold)
+            :column column :line line :section section
+            :into (if target (count-lines start (line-beginning-position)) 0)
+            :after (and target (funcall rows (seq-filter (lambda (p) (> p start)) starts)))
+            :before (funcall rows before)
+            :under (let ((depth (and target (tmuxel-sidebar--depth start))) under)
+                     (dolist (p before (funcall rows (nreverse under)))
+                       (when (< (tmuxel-sidebar--depth p) depth)
+                         (setq depth (tmuxel-sidebar--depth p))
+                         (push p under))))))))
+
+(defun tmuxel-sidebar--pane-window (target)
+  "Return the target of the window pane TARGET is in now, or nil."
+  (when-let* ((snap tmuxel-sidebar--snap)
+              ((eq (tmuxel-target-kind target) 'pane))
+              (p (seq-find (lambda (p) (equal (tmuxel-pane-id p) target))
+                           (tmuxel-sidebar--real-panes snap))))
+    (concat (tmuxel-pane-session-id p) ":" (tmuxel-pane-window-id p))))
 
 (defun tmuxel-sidebar--restore (place)
-  "Return the position of PLACE from `tmuxel-sidebar--place' in the new text.
-The same line and column of the same row when the row is still there,
-else the same line number."
-  (pcase-let ((`(,target ,into ,column ,line) place))
+  "Return the position of PLACE, from `tmuxel-sidebar--place', in the new text.
+The same line and column of the same row, when it is still there.  When
+it is folded away, the row it is folded into; when it is gone, the row
+that was below it, or else above it, in the same section.  With none of
+those, and off the rows, the same line number."
+  (let* ((target (plist-get place :target))
+         (section (plist-get place :section))
+         (find (lambda (target) (and target (tmuxel-sidebar--find target section))))
+         (same (funcall find target))
+         (start
+          (or same
+              (and target
+                   (or (seq-some (lambda (up)
+                                   (when-let* ((pos (funcall find up))
+                                               (fold (get-text-property pos 'tmuxel-fold))
+                                               ((tmuxel-sidebar--folded-p
+                                                 (get-text-property pos 'tmuxel-fold-type)
+                                                 fold)))
+                                     pos))
+                                 (plist-get place :under))
+                       ;; The last pane of a window has no row of its own.
+                       (when-let* ((window (tmuxel-sidebar--pane-window target)))
+                         (and (member window (plist-get place :under))
+                              (funcall find window)))
+                       (seq-some find (plist-get place :after))
+                       (seq-some find (plist-get place :before))))
+              (and (plist-get place :heading)
+                   (tmuxel-sidebar--fold-pos (plist-get place :heading))))))
     (save-excursion
-      (if-let* ((start (and target (tmuxel-sidebar--find target))))
-          (let ((end (or (next-single-property-change start 'tmuxel-target)
-                         (point-max))))
-            (goto-char start)
-            (forward-line into)
-            (when (>= (point) end) (goto-char start)))
-        (goto-char (point-min))
-        (forward-line (1- line)))
-      (move-to-column column)
+      (if (null start)
+          (progn (goto-char (point-min))
+                 (forward-line (1- (plist-get place :line))))
+        (goto-char start)
+        (when same
+          (forward-line (plist-get place :into))
+          (when (>= (point) (or (next-single-property-change start 'tmuxel-target)
+                                (point-max)))
+            (goto-char start))))
+      (move-to-column (plist-get place :column))
       (point))))
 
 (defun tmuxel-sidebar--prune (snap)
@@ -2045,7 +2103,11 @@ Nothing is touched when the text would not change."
             (let* ((wins (get-buffer-window-list buffer nil t))
                    (places (mapcar (lambda (w)
                                      (list w (tmuxel-sidebar--place (window-point w))
-                                           (window-start w)))
+                                           ;; By row too, or what is on
+                                           ;; screen slides when rows above
+                                           ;; it come and go.
+                                           (and (> (window-start w) (point-min))
+                                                (tmuxel-sidebar--place (window-start w)))))
                                    wins))
                    (here (tmuxel-sidebar--place (point)))
                    (inhibit-read-only t))
@@ -2053,7 +2115,12 @@ Nothing is touched when the text would not change."
               (insert text)
               (goto-char (tmuxel-sidebar--restore here))
               (pcase-dolist (`(,w ,place ,start) places)
-                (set-window-start w (min start (point-max)) t)
+                (set-window-start w (if start
+                                        (save-excursion
+                                          (goto-char (tmuxel-sidebar--restore start))
+                                          (line-beginning-position))
+                                      (point-min))
+                                  t)
                 (set-window-point w (tmuxel-sidebar--restore place)))
               ;; Its overlay went with the text, and comes back only
               ;; after a command.

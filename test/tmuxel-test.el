@@ -1150,6 +1150,104 @@ The defaults come last: of repeated keywords the first one counts."
             (delete-window side))
         (kill-buffer buf)))))
 
+(defun tmuxel-test--cursor (from column windows &optional before after section)
+  "Return where the cursor ends up when the tree changes under it.
+WINDOWS are the trees before and after: lists of (SESSION WINDOW PANE...),
+numbers; an agent runs in every pane.  The cursor is at COLUMN of the row
+of target FROM in SECTION; BEFORE and AFTER run before each is drawn.
+The result is (TARGET SECTION COLUMN)."
+  (let ((tmuxel-sidebar--folded (make-hash-table :test #'equal))
+        (tmuxel-sidebar--probe nil) (tmuxel-sidebar--shown nil)
+        (tmuxel-icon-functions nil) (tmuxel-sidebar--width 60)
+        (tmuxel-sidebar--snap nil) place
+        (snap
+         (lambda (rows)
+           (tmuxel--make-snapshot
+            :sessions (mapcar (lambda (n) (tmuxel--make-session
+                                           :id (format "$%d" n) :name (format "s%d" n)))
+                              (seq-uniq (mapcar #'car rows)))
+            :windows (mapcar (pcase-lambda (`(,s ,w . ,panes))
+                               (tmuxel--make-window
+                                :id (format "@%d" w) :index w :name (format "w%d" w)
+                                :session-id (format "$%d" s) :session-name (format "s%d" s)
+                                :panes (length panes)))
+                             rows)
+            :panes (mapcan (pcase-lambda (`(,s ,w . ,panes))
+                             (mapcar (lambda (p)
+                                       (tmuxel-test--pane
+                                        :id (format "%%%d" p) :index p :agent "idle"
+                                        :session-id (format "$%d" s)
+                                        :session-name (format "s%d" s)
+                                        :window-id (format "@%d" w) :window-index w
+                                        :window-name (format "w%d" w)))
+                                     panes))
+                           rows)))))
+    (with-temp-buffer
+      (when before (funcall before))
+      (tmuxel-sidebar--render (setq tmuxel-sidebar--snap (funcall snap (car windows))))
+      (goto-char (tmuxel-sidebar--find from section))
+      (move-to-column column)
+      (setq place (tmuxel-sidebar--place (point)))
+      (erase-buffer)
+      (when after (funcall after))
+      (tmuxel-sidebar--render (setq tmuxel-sidebar--snap (funcall snap (cadr windows))))
+      (goto-char (tmuxel-sidebar--restore place))
+      (list (get-text-property (point) 'tmuxel-target) (tmuxel-sidebar--section (point))
+            (current-column)))))
+
+(ert-deftest tmuxel-test-sidebar-cursor ()
+  "When its row goes, the cursor does as after deleting a line."
+  (let ((all '((1 1 1) (1 2 2) (1 3 3) (2 4 4))))
+    (pcase-dolist
+        (`(,from ,section ,now ,to)
+         '(;; The row below, though its agent's rows above went as well.
+           ("$1:@2" tmux ((1 1 1) (1 3 3) (2 4 4)) "$1:@3")
+           ("$1:@3" tmux ((1 1 1) (1 2 2) (2 4 4)) "$2")
+           ;; Nothing below: the row above.
+           ("$2:@4" tmux ((1 1 1) (1 2 2) (1 3 3)) "$1:@3")
+           ("$2" tmux ((1 1 1) (1 2 2) (1 3 3)) "$1:@3")
+           ;; A session goes with all that is under it.
+           ("$1" tmux ((2 4 4)) "$2")
+           ;; Agents, without leaving their section.
+           ("%2" agents ((1 1 1) (1 3 3) (2 4 4)) "%3")
+           ("%4" agents ((1 1 1) (1 2 2) (1 3 3)) "%3")
+           ;; A window that moved is not followed.
+           ("$1:@2" tmux ((1 1 1) (1 3 3) (2 4 4) (2 2 2)) "$1:@3")
+           ;; Still there.
+           ("$2:@4" tmux ((1 3 3) (2 4 4)) "$2:@4")))
+      (should (equal (tmuxel-test--cursor from 6 (list all now) nil nil section)
+                     (list to section 6)))))
+  ;; An agent's pane is in both sections: the cursor stays in its own.
+  (dolist (section '(agents tmux))
+    (should (equal (tmuxel-test--cursor "%2" 4 '(((1 1 1 2)) ((1 1 1 2) (1 2 3))) nil nil section)
+                   (list "%2" section 4))))
+  ;; A pane that goes; the window, when it was the last but one.
+  (should (equal (tmuxel-test--cursor "%2" 4 '(((1 1 1 2 3)) ((1 1 1 3))) nil nil 'tmux)
+                 '("%3" tmux 4)))
+  (should (equal (tmuxel-test--cursor "%1" 4 '(((1 1 1 2)) ((1 1 1))) nil nil 'tmux)
+                 '("$1:@1" tmux 4)))
+  ;; Folded away: the row that holds it.
+  (should (equal (tmuxel-test--cursor "%2" 4 '(((1 1 1 2) (2 3 3)) ((1 1 1 2) (2 3 3))) nil
+                                      (lambda () (puthash "$1" 'folded tmuxel-sidebar--folded))
+                                      'tmux)
+                 '("$1" tmux 4))))
+
+(ert-deftest tmuxel-test-sidebar-cursor-heading ()
+  "The cursor on a heading stays on it when rows above go."
+  (with-temp-buffer
+    (let ((tmuxel-sidebar--folded (make-hash-table :test #'equal))
+          (tmuxel-sidebar--probe nil) (tmuxel-sidebar--shown nil)
+          (pane (tmuxel-test--pane :id "%1" :agent "idle" :session-id "$1" :session-name "s"
+                                   :window-id "@1" :window-index 1 :window-name "w"))
+          place)
+      (tmuxel-sidebar--render (tmuxel--make-snapshot :panes (list pane)))
+      (goto-char (tmuxel-sidebar--fold-pos 'tmux))
+      (setq place (tmuxel-sidebar--place (point)))
+      (erase-buffer)
+      (tmuxel-sidebar--render (tmuxel--make-snapshot))
+      (goto-char (tmuxel-sidebar--restore place))
+      (should (eq (get-text-property (point) 'tmuxel-fold) 'tmux)))))
+
 (ert-deftest tmuxel-test-row-highlight ()
   ;; The tree row shown in place of the candidate carries the matches
   ;; of the minibuffer input, and the stored row is left untouched.
