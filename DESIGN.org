@@ -166,5 +166,74 @@ data is never stale.
 * Not in v1
 
 - =embark-export= to a dedicated list mode (=embark-collect= already works).
-- Remote tmux over TRAMP (the tmux layer takes =tmuxel-tmux-program= and
-  =tmuxel-tmux-args=, so =-L=/=-S= sockets work today).
+- Remote tmux; see [[*Remote tmux][Remote tmux]].  (=-L=/=-S= sockets on this machine work today,
+  through =tmuxel-tmux-args=.)
+
+* Remote tmux
+
+Not supported, and not planned (user call 2026-12-15: no use for it yet).
+This is what an experiment that day found, for whoever picks it up.
+
+** What already works
+
+=tmuxel-tmux-program= can be a script that runs tmux over ssh.  With the one
+below and no change to tmuxel, against tmux 3.4 on an Ubuntu VPS behind a VPN:
+
+| what                                          | result                 |
+|-----------------------------------------------+------------------------|
+| snapshot                                      | 120-190 ms             |
+| sidebar with agent state and model            | correct                |
+| opening a window (=tmuxel-open=)                | 350 ms                 |
+| echo of a key, attached over ssh              | 26 ms median, 32 worst |
+| control client: a new window, an agent's state | 90 ms, 590 ms          |
+
+The last two were measured outside Emacs, with the same script.
+
+#+begin_src sh
+#!/bin/bash
+# ssh joins its arguments with spaces, so quote them for the remote shell.
+o=(-o BatchMode=yes -o ControlMaster=auto -o ControlPath=/tmp/rt-%C -o ControlPersist=120)
+c="tmux $(printf '%q ' "$@")"
+if [ -t 0 ]; then exec ssh -t "${o[@]}" HOST "$c"; fi
+set -o pipefail
+ssh -T "${o[@]}" HOST "$c" | perl -pe 'BEGIN{$|=1} s/\\037/\x1f/g'
+#+end_src
+
+The shared connection matters: a fresh ssh took 240 ms by itself.
+
+** What is missing, in order
+
+1. *tmux 3.4.*  It prints =tmuxel--sep= (=\x1f=) in a format as the four
+   characters =\037=, so every record fails to parse and tmuxel shows no
+   sessions, without an error.  3.6a prints the byte.  This is so for a
+   local 3.4 too.  Decode it in =tmuxel--call= and the monitor's filter, or
+   pick a separator tmux leaves alone (a tab passes through 3.4).
+2. *Several servers.*  The program, its arguments, the snapshot, the
+   monitor and the caches are global, and ids (=$1=, =@3=, =%7=) are unique
+   only within a server.  Put a server in every record, target, buffer
+   identity and helper, run one monitor for each, and give the sidebar a
+   heading for each.  This is most of the work.
+3. *No blocking.*  Commands use =call-process=, so a slow or dropped
+   connection would freeze Emacs.  Remote snapshots must be asynchronous
+   with a timeout, the last one shown meanwhile as stale; prompts read that.
+   The monitor gives up after five failures and should instead back off and
+   reconnect, since a laptop sleeps.
+4. *Files and processes of the other machine.*  The sidebar reads
+   =@agent_tasks= and transcripts from the local disk, the =ps=/=lsof= probe
+   runs here, and =default-directory= follows a path that is not here.  Run
+   the probe over the same connection, read files through it or TRAMP, and
+   make directories TRAMP names.  Leave them out until then: a path that
+   exists on both machines would show the wrong one.
+5. *Terminal type.*  =attach= fails where the remote lacks the terminfo
+   entry.  =xterm-256color= is safe; =eterm-color= (the =term= backend) was
+   refused by Ubuntu.
+6. *The host itself.*  It needs the agents and the hooks that set
+   =@agent_state= and the rest.
+
+1 to 3 give sessions of another machine in the sidebar that can be opened
+and typed into; 4 makes their agents' details right.
+
+** Meanwhile
+
+A pane running =ssh HOST -t tmux attach= is one opaque window here: usable,
+without any of the sidebar's knowledge of what is inside.

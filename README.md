@@ -72,8 +72,9 @@ local directory ssh started in. Turn it off with `tmuxel-track-directory`.
 
 ## Install
 
-Requires Emacs 29.1+ and tmux (tested on 3.6a). Everything else is
-optional.
+Requires Emacs 29.1+ and tmux (tested on 3.6a; 3.4 does not work yet,
+it shows no sessions). Everything else is optional. Only tmux on this
+machine is supported; `DESIGN.org` has what remote servers would take.
 
 ```elisp
 (use-package tmuxel
