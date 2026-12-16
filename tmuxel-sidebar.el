@@ -249,6 +249,15 @@ With a background and `:extend' it makes a band."
 (defface tmuxel-sidebar-older '((t :inherit shadow :weight normal))
   "Face for the name of an agent idle for longer; see `tmuxel-sidebar-fade'.")
 
+(defface tmuxel-sidebar-link-waits '((t :inherit default))
+  "Face of the link from an agent to one it waits for.")
+
+(defface tmuxel-sidebar-link-message '((t :inherit tmuxel-sidebar-detail))
+  "Face of the link from an agent to one it sent a message.")
+
+(defface tmuxel-sidebar-link-files '((t :inherit tmuxel-sidebar-tree))
+  "Face of the link between agents that edited the same files.")
+
 (defface tmuxel-sidebar-window '((t))
   "Face of tmux window names.
 `tmuxel-sidebar-name' goes over it while Emacs shows the window."
@@ -355,6 +364,35 @@ a node not here is as `tmuxel-sidebar-initially-folded' says.")
 It takes the place of \"ctx\" before the percentage."
   :type '(choice (const :tag "No gauge" nil) natnum))
 
+;; Links: what connects agents beyond who started whom, which the tree
+;; shows.  They can form any graph, so each is a rail beside the rows.
+
+(defcustom tmuxel-sidebar-links nil
+  "Rails of links between agents to draw side by side, or nil for no links.
+A link is drawn to the right of the agents, from one's row to the
+other's; those that need more rails than this are left out.  What links
+there are is up to `tmuxel-sidebar-link-functions'."
+  :type '(choice (const :tag "No links" nil) natnum))
+
+(defcustom tmuxel-sidebar-link-functions '(tmuxel-sidebar-published-links)
+  "Functions that return the links between agents.
+Each is called with the list of agent panes and returns a list of
+\(FROM TO KIND), pane ids and a symbol of `tmuxel-sidebar-link-kinds'."
+  :type '(repeat function))
+
+(defcustom tmuxel-sidebar-link-kinds
+  '((waits :face tmuxel-sidebar-link-waits :heavy t :arrow t)
+    (message :face tmuxel-sidebar-link-message :arrow t :relatives nil)
+    (files :face tmuxel-sidebar-link-files))
+  "How to draw each kind of link: (KIND . PLIST), the most telling first.
+:face is its face, :heavy non-nil draws it with heavy lines, and :arrow
+non-nil points at the agent it leads to; a string is the arrow to use,
+for a sidebar whose font is not the frame's.  With :relatives nil it is not
+drawn between an agent and one it started, which the tree connects.
+Where rails cross or run short, kinds that come first win.  A kind not
+listed is not drawn."
+  :type '(alist :key-type symbol :value-type plist))
+
 ;; The frames are shown by overlays: text properties would make every
 ;; frame a change of the buffer, and the next redraw a change too.
 
@@ -373,6 +411,9 @@ will shift: check that the font of the sidebar has them."
 Every frame has Emacs redisplay the sidebar, however many spinners
 there are, so a small value costs the most."
   :type 'number)
+
+(defvar tmuxel-sidebar--reserved 0
+  "Columns kept free at the right edge while rendering, for links.")
 
 (defvar tmuxel-sidebar--width nil
   "Width of the window being rendered for, while rendering.")
@@ -763,7 +804,9 @@ LEFT is cut short with an ellipsis when both would not fit."
             (propertize " " 'display `(space :align-to
                                              ;; In columns of this buffer's
                                              ;; font, not of the frame's.
-                                             (- right (,(1+ (string-width right)) . width))))
+                                             (- right (,(+ 1 tmuxel-sidebar--reserved
+                                                            (string-width right))
+                                                       . width))))
             right)))
 
 (defun tmuxel-sidebar--fit-right (left right)
@@ -1363,6 +1406,178 @@ commands follow (see `tmuxel-sidebar-tasks')."
       (let ((tmuxel-sidebar--owner pid))
         (tmuxel-sidebar--insert-tasks tasks pid (1+ depth) mark below)))))
 
+;;;; Links between agents
+
+(defun tmuxel-sidebar-published-links (panes)
+  "Return the links that the agents in PANES publish.
+See `tmuxel-agent-links-option'."
+  (let ((now (float-time)))
+    (mapcan (lambda (p)
+              (delq nil
+                    (mapcar (lambda (link)
+                              (pcase (split-string link ":")
+                                (`(,kind ,to . ,until)
+                                 (when (or (null until)
+                                           (< now (string-to-number (car until))))
+                                   (list (tmuxel-pane-id p) to (intern kind))))))
+                            (split-string (or (tmuxel-pane-agent-links p) "") " " t))))
+            panes)))
+
+(defun tmuxel-sidebar--links (agents)
+  "Return the links to draw between AGENTS, a tree of agent panes.
+Each is (FROM TO KIND), once, the most telling kinds first."
+  (when tmuxel-sidebar-links
+    (let* ((panes (letrec ((flat (lambda (nodes)
+                                   (mapcan (lambda (n) (cons (car n) (funcall flat (cdr n))))
+                                           nodes))))
+                    (funcall flat agents)))
+           (parent (lambda (id)
+                     (when-let* ((p (seq-find (lambda (p) (equal (tmuxel-pane-id p) id)) panes)))
+                       (tmuxel-pane-spawned-by p))))
+           (rank (lambda (link) (seq-position (mapcar #'car tmuxel-sidebar-link-kinds)
+                                              (nth 2 link)))))
+      (seq-sort-by
+       rank #'<
+       (seq-filter
+        (pcase-lambda (`(,from ,to ,kind))
+          (let ((style (alist-get kind tmuxel-sidebar-link-kinds)))
+            (and style
+                 (or (not (plist-member style :relatives)) (plist-get style :relatives)
+                     (not (or (equal (funcall parent from) to)
+                              (equal (funcall parent to) from)))))))
+        (seq-uniq (mapcan (lambda (f) (copy-sequence (ignore-errors (funcall f panes))))
+                          tmuxel-sidebar-link-functions)))))))
+
+(defun tmuxel-sidebar--lanes (links lines)
+  "Give each of LINKS a lane beside the rows it connects.
+LINES is an alist from pane ids to line numbers.  Return a list of
+\(LANE TOP BOTTOM LINK), lane 0 being next to the rows.  Links that would
+need more lanes than `tmuxel-sidebar-links' are left out."
+  (let (placed)
+    (dolist (link links)
+      (let ((a (cdr (assoc (nth 0 link) lines)))
+            (b (cdr (assoc (nth 1 link) lines))))
+        (when (and a b (/= a b))
+          (let* ((top (min a b)) (bottom (max a b))
+                 ;; Rails that only touch at a row would read as one.
+                 (lane (seq-find (lambda (lane)
+                                   (seq-every-p (pcase-lambda (`(,l ,i ,j ,_))
+                                                  (or (/= l lane) (< j top) (< bottom i)))
+                                                placed))
+                                 (number-sequence 0 (1- tmuxel-sidebar-links)))))
+            (when lane
+              (push (list lane top bottom link) placed))))))
+    (nreverse placed)))
+
+(defconst tmuxel-sidebar--link-glyphs
+  '(" │││─╯╮┤─╰╭├─┴┬┼" . " ┃┃┃━┛┓┫━┗┏┣━┻┳╋")
+  "Light and heavy line glyphs, by the sides they touch.
+The index is the sum of up 1, down 2, left 4 and right 8.")
+
+(defconst tmuxel-sidebar--link-glyphs-ascii
+  '(" |||-++|-++|-+++" . " |||=++|=++|=+++")
+  "Like `tmuxel-sidebar--link-glyphs', where those cannot be shown.")
+
+(defun tmuxel-sidebar--insert-linked (links insert)
+  "Call INSERT to insert the agents, and draw LINKS beside them."
+  (if (null links)
+      (funcall insert)
+    (let* ((start (point))
+           (tmuxel-sidebar--reserved (1+ (min tmuxel-sidebar-links (length links))))
+           (tmuxel-sidebar--width (- (or tmuxel-sidebar--width tmuxel-sidebar-width)
+                                     tmuxel-sidebar--reserved)))
+      (funcall insert)
+      (tmuxel-sidebar--draw-links links start))))
+
+(defun tmuxel-sidebar--agent-lines (links start)
+  "Return an alist from the pane ids in LINKS to lines counted from START.
+An agent in a folded row has the line of the row it is folded into."
+  (let (lines (n 0))
+    (save-excursion
+      (goto-char start)
+      (while (not (eobp))
+        (let ((id (get-text-property (point) 'tmuxel-target)))
+          (unless (or (null id) (get-text-property (point) 'tmuxel-task) (assoc id lines))
+            (push (cons id n) lines)))
+        (forward-line 1)
+        (setq n (1+ n))))
+    (let ((panes (and tmuxel-sidebar--snap (tmuxel-snapshot-panes tmuxel-sidebar--snap))))
+      (dolist (id (seq-uniq (mapcan (lambda (l) (list (nth 0 l) (nth 1 l))) links)))
+        (let ((up id) (hops 0))
+          (while (and up (not (assoc up lines)) (< (setq hops (1+ hops)) 20))
+            (setq up (when-let* ((p (seq-find (lambda (p) (equal (tmuxel-pane-id p) up)) panes)))
+                       (tmuxel-pane-spawned-by p))))
+          (when-let* ((line (and up (cdr (assoc up lines)))))
+            (unless (assoc id lines) (push (cons id line) lines))))))
+    lines))
+
+(defun tmuxel-sidebar--draw-links (links start)
+  "Draw LINKS beside the agents inserted from START to the end of the buffer."
+  (let* ((lines (tmuxel-sidebar--agent-lines links start))
+         (placed (tmuxel-sidebar--lanes links lines))
+         (lanes (if placed (1+ (apply #'max (mapcar #'car placed))) 0))
+         ;; (LINE . COLUMN) to (SIDES . STYLE), and LINE to the STYLE of
+         ;; the link that touches it, and of the arrow that ends there.
+         (cells (make-hash-table :test #'equal))
+         (stubs (make-hash-table))
+         (heads (make-hash-table))
+         (glyphs (if (equal (tmuxel--glyph "┃" "|") "┃") tmuxel-sidebar--link-glyphs
+                   tmuxel-sidebar--link-glyphs-ascii)))
+    (pcase-dolist (`(,lane ,top ,bottom (,_ ,to ,kind)) placed)
+      (let* ((style (alist-get kind tmuxel-sidebar-link-kinds))
+             (add (lambda (line column sides)
+                    ;; The first kind at a crossing gives it its looks.
+                    (let ((cell (gethash (cons line column) cells)))
+                      (puthash (cons line column)
+                               (cons (logior (or (car cell) 0) sides) (or (cdr cell) style))
+                               cells)))))
+        (funcall add top lane 6)
+        (funcall add bottom lane 5)
+        (cl-loop for line from (1+ top) below bottom do (funcall add line lane 3))
+        (dolist (line (list top bottom))
+          (unless (gethash line stubs) (puthash line style stubs))
+          (dotimes (column lane) (funcall add line column 12)))
+        (when (plist-get style :arrow)
+          (let ((line (cdr (assoc to lines))))
+            (unless (gethash line heads) (puthash line style heads))))))
+    (save-excursion
+      (goto-char start)
+      (let ((line 0))
+        (while (and placed (not (eobp)))
+          (let* ((stub (gethash line stubs))
+                 (head (gethash line heads))
+                 (draw (lambda (sides style)
+                         (propertize (string (aref (if (plist-get style :heavy) (cdr glyphs)
+                                                     (car glyphs))
+                                                   sides))
+                                     'face (plist-get style :face))))
+                 (rails
+                  (concat
+                   ;; From the row to its first rail.
+                   (cond (head (propertize (if (stringp (plist-get head :arrow)) (plist-get head :arrow)
+                                             (tmuxel--glyph "◂" "<"))
+                                           'face (plist-get head :face)))
+                         (stub (funcall draw 12 stub))
+                         (t " "))
+                   (mapconcat (lambda (column)
+                                (if-let* ((cell (gethash (cons line column) cells)))
+                                    (funcall draw (car cell) (cdr cell))
+                                  " "))
+                              (number-sequence 0 (1- lanes)) "")))
+                 (props (text-properties-at (point))))
+            (end-of-line)
+            (when (string-match-p "[^ ]" rails)
+              (let ((from (point)))
+                (insert (propertize " " 'display
+                                    `(space :align-to (- right (,tmuxel-sidebar--reserved . width))))
+                        rails)
+                ;; The rails belong to the row they are on.
+                (cl-loop for (prop value) on props by #'cddr
+                         unless (memq prop '(face display))
+                         do (put-text-property from (point) prop value)))))
+          (forward-line 1)
+          (setq line (1+ line)))))))
+
 ;;;; The tmux tree
 
 (defun tmuxel-sidebar--insert-pane (pane digits trunk last)
@@ -1570,8 +1785,11 @@ sessions counts once.  The rows held or marked come before it."
     (tmuxel-sidebar--heading 'agents "agents" (or (tmuxel-agent-summary) (tmuxel-agent-summary t)))
     (unless (tmuxel-sidebar--folded-p 'agents 'agents)
       (if agents
-          (dolist (node agents)
-            (tmuxel-sidebar--insert-agent node 0))
+          (tmuxel-sidebar--insert-linked
+           (tmuxel-sidebar--links agents)
+           (lambda ()
+             (dolist (node agents)
+               (tmuxel-sidebar--insert-agent node 0))))
         (insert (propertize "   none" 'face 'tmuxel-sidebar-detail) "\n")))
     (insert "\n")
     (tmuxel-sidebar--heading

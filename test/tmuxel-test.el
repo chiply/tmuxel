@@ -1232,6 +1232,73 @@ The defaults come last: of repeated keywords the first one counts."
       (should (equal (substring-no-properties (tmuxel-sidebar--context 95)) "━━━━─ 95%"))
       (should (equal (substring-no-properties (tmuxel-sidebar--context 100)) "━━━━━ 100%")))))
 
+(defun tmuxel-test--linked (links &optional max)
+  "Return the sidebar's agents section for five agents with LINKS.
+The agents are %1 to %5, %5 started by %4.  MAX is `tmuxel-sidebar-links'."
+  (let* ((panes (mapcar (lambda (n)
+                          (tmuxel-test--pane :id (format "%%%d" n) :session-id "$1"
+                                             :session-name "s" :window-id (format "@%d" n)
+                                             :window-index n :agent "idle"
+                                             :spawned-name (format "agent%d" n)
+                                             :spawned-by (and (= n 5) "%4")))
+                        '(1 2 3 4 5)))
+         (tmuxel-sidebar--snap (tmuxel--make-snapshot :panes panes))
+         (tmuxel-sidebar-links (or max 3))
+         (tmuxel-sidebar-link-functions (list (lambda (_) links)))
+         (tmuxel-icon-functions nil)
+         (tmuxel-sidebar--probe nil)
+         (tmuxel-sidebar--width 40)
+         (agents (append (mapcar #'list (seq-take panes 3)) (list (list (nth 3 panes) (list (nth 4 panes)))))))
+    (with-temp-buffer
+      (tmuxel-sidebar--insert-linked
+       (tmuxel-sidebar--links agents)
+       (lambda () (dolist (node agents) (tmuxel-sidebar--insert-agent node 0))))
+      ;; The first line of each agent, from its name on.
+      (let (rows)
+        (goto-char (point-min))
+        (while (re-search-forward "agent\\([0-9]\\) +s:[0-9]\\(.*\\)$" nil t)
+          (push (string-trim-right (match-string-no-properties 2)) rows)
+          (should (equal (get-text-property (1- (point)) 'tmuxel-target)
+                         (concat "%" (match-string 1)))))
+        (nreverse rows)))))
+
+(ert-deftest tmuxel-test-sidebar-links ()
+  "Links are rails beside the agents, whatever graph they form."
+  (should (equal (tmuxel-test--linked nil) '("" "" "" "" "")))
+  (should (equal (tmuxel-test--linked '(("%1" "%3" waits))) '(" ━┓" "  ┃" " ◂┛" "" "")))
+  ;; No direction, no arrow.
+  (should (equal (tmuxel-test--linked '(("%1" "%2" files))) '(" ─╮" " ─╯" "" "" "")))
+  ;; A loop; rails that meet at a row do not share a lane.
+  (should (equal (tmuxel-test--linked '(("%1" "%2" message) ("%2" "%3" message) ("%3" "%1" message)))
+                 '(" ◂┬─╮" " ◂┴╮│" " ◂─┴╯" "" "")))
+  ;; The tree shows an agent and one it started, but not who waits.
+  (should (equal (tmuxel-test--linked '(("%4" "%5" message))) '("" "" "" "" "")))
+  (should (equal (tmuxel-test--linked '(("%4" "%5" waits))) '("" "" "" " ━┓" " ◂┛")))
+  ;; Gone agents, unknown kinds and links to itself.
+  (should (equal (tmuxel-test--linked '(("%1" "%9" waits) ("%1" "%2" odd) ("%1" "%1" waits)))
+                 '("" "" "" "" "")))
+  ;; Two kinds crossing.
+  (should (equal (tmuxel-test--linked '(("%2" "%4" files) ("%1" "%3" waits)))
+                 '(" ━┓" " ─╋╮" " ◂┛│" " ──╯" "")))
+  ;; Too many for the room: the kinds listed first stay.
+  (should (equal (tmuxel-test--linked '(("%1" "%2" files) ("%1" "%2" waits)) 1)
+                 '(" ━┓" " ◂┛" "" "" ""))))
+
+(ert-deftest tmuxel-test-sidebar-links-folded ()
+  "A link to an agent in a folded row leads to that row."
+  (cl-letf (((symbol-function 'tmuxel-sidebar--folded-p)
+             (lambda (_ id) (equal id "%4"))))
+    (should (equal (tmuxel-test--linked '(("%1" "%5" waits))) '(" ━┓" "  ┃" "  ┃" " ◂┛")))))
+
+(ert-deftest tmuxel-test-sidebar-published-links ()
+  (let ((links (lambda (s) (tmuxel-sidebar-published-links
+                            (list (tmuxel-test--pane :id "%1" :agent-links s))))))
+    (should-not (funcall links nil))
+    (should (equal (funcall links "waits:%2 message:%3:99999999999")
+                   '(("%1" "%2" waits) ("%1" "%3" message))))
+    ;; Past its time, or not a link.
+    (should-not (funcall links "message:%3:1000 nonsense"))))
+
 (ert-deftest tmuxel-test-sidebar-spinner ()
   "The spinner covers working icons only, and stops when there is none to see."
   (let ((tmuxel-sidebar-buffer-name " *tmuxel-test-spinner*")

@@ -313,6 +313,7 @@ Pane user options carry everything, so any agent can publish them:
 | `@agent_state_at` | the same hook | epoch seconds of the change |
 | `@agent_model`, `@agent_effort` | a status-line script | e.g. `Opus 5.5`, `xhigh` |
 | `@agent_cost`, `@agent_ctx` | the status-line script | session cost in dollars, percent of the context window used |
+| `@agent_links` | a script through which agents talk | its links to other agents (see `tmuxel-sidebar-links`) |
 | `@agent_session` | the status-line script | the agent's own session name |
 | `@agent_tasks`, `@agent_tasks_at` | a hook on subagent and tool events | a JSON-lines file of subagents and background commands, and when it changed |
 
@@ -618,6 +619,29 @@ a list of frames, each as wide and high as an icon in the sidebar's font:
 Its timer runs only while the sidebar is visible and something works.
 Every frame is a redisplay, so a shorter interval costs more; the number
 of spinners hardly matters.
+
+`tmuxel-sidebar-links`, a number, shows how agents are connected beyond
+who started whom, as that many rails at most beside their rows:
+
+```
+ ● planner   1:1 ━┓
+ ● reviewer  1:2 ─╋╮
+ ● worker    1:3 ◂┛│
+ ● docs      1:4 ──╯
+```
+
+| kind | drawn | means |
+|---|---|---|
+| `waits` | heavy, arrow | waits for that agent |
+| `message` | arrow | sent it a message; not drawn between an agent and one it started |
+| `files` | no arrow | both edited the same files |
+
+Agents publish links in the pane option `@agent_links`: `KIND:PANE`
+words, each with an optional `:UNTIL` in epoch seconds, after which it is
+no longer drawn. Links known otherwise, such as `files`, come from a
+function of yours in `tmuxel-sidebar-link-functions`; nothing in tmuxel
+looks for them. `tmuxel-sidebar-link-kinds` sets the looks, and takes
+kinds of your own.
 
 `tmuxel-sidebar-fade` lists faces for the names of agents idle for long,
 so that the fresh ones stand out:

@@ -101,6 +101,7 @@ see the server change too (a dashboard redraws from here).")
   (concat "tmuxel-titles::"
           "#{S:#{W:#{P:#{pane_id}=#{pane_title}=#{" tmuxel-agent-option "}"
           "=#{" tmuxel-agent-tasks-time-option "}"
+          "=#{" tmuxel-agent-links-option "}"
           "=#{pane_current_path}"
           tmuxel--sep "}}}")
   "The `refresh-client -B' subscription that reports title changes.")
