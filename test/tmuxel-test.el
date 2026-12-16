@@ -1226,11 +1226,130 @@ The defaults come last: of repeated keywords the first one counts."
       (should (memq 'tmuxel-sidebar-full (get-text-property (1- (point)) 'face))))
     ;; A gauge takes the place of "ctx"; any use shows, part use never fills it.
     (let ((tmuxel-sidebar-gauge 5) (tmuxel-icon-functions nil))
-      (should (equal (substring-no-properties (tmuxel-sidebar--context 1)) "━──── 1%"))
+      (should (equal (substring-no-properties (tmuxel-sidebar--context 1)) "╾──── 1%"))
       (should (equal (substring-no-properties (tmuxel-sidebar--context 0)) "───── 0%"))
       (should (equal (substring-no-properties (tmuxel-sidebar--context 57)) "━━━── 57%"))
-      (should (equal (substring-no-properties (tmuxel-sidebar--context 95)) "━━━━─ 95%"))
+      (should (equal (substring-no-properties (tmuxel-sidebar--context 95)) "━━━━╾ 95%"))
       (should (equal (substring-no-properties (tmuxel-sidebar--context 100)) "━━━━━ 100%")))))
+
+(ert-deftest tmuxel-test-sidebar-gauge-width ()
+  "A gauge is shorter in a narrow sidebar, whatever it shows."
+  (let ((tmuxel-sidebar-gauge 10))
+    (pcase-dolist (`(,width ,cells) '((60 10) (42 10) (38 6) (36 4) (20 4)))
+      (let ((tmuxel-sidebar--width width))
+        (should (= (tmuxel-sidebar--gauge-cells) cells))
+        (dolist (percent '(0 1 50 99 100))
+          (should (= (string-width (tmuxel-sidebar--context percent))
+                     (+ cells 1 (length (format "%d%%" percent)))))))))
+  (let ((tmuxel-sidebar-gauge 3) (tmuxel-sidebar--width 60))
+    (should (= (tmuxel-sidebar--gauge-cells) 3)))
+  (let ((tmuxel-sidebar-gauge nil))
+    (should (= (tmuxel-sidebar--gauge-cells) 0))))
+
+(defun tmuxel-test--agents-text (&rest panes)
+  "Return the agents section's rows for PANES, plists for `tmuxel-test--pane'."
+  (let ((tmuxel-sidebar--probe nil) (tmuxel-icon-functions
+                                     (list (lambda (kind _) (and (eq kind 'agent-pane) "R"))))
+        (tmuxel-sidebar--shown nil) (tmuxel-sidebar--width 50)
+        (tmuxel-sidebar-agent-functions
+         (list (lambda (pane) (and (equal (tmuxel-pane-id pane) "%2") "+1")))))
+    (with-temp-buffer
+      (tmuxel-sidebar--insert-agents
+       (mapcar (lambda (p) (list (apply #'tmuxel-test--pane (append p '(:window-name "w")))))
+               panes))
+      (split-string (buffer-substring-no-properties (point-min) (point-max)) "\n" t))))
+
+(ert-deftest tmuxel-test-sidebar-columns ()
+  "With `tmuxel-sidebar-columns' figures are in columns, gaps kept."
+  (let ((one '(:id "%1" :session-id "$0" :agent "idle" :agent-cost "4.1" :agent-ctx 7))
+        (two '(:id "%2" :session-id "$0" :agent "idle" :agent-cost "123.4" :agent-ctx 0))
+        (none '(:id "%3" :session-id "$0" :agent "idle"))
+        (third (lambda (lines) (seq-filter (lambda (l) (string-match-p "[$+]" l)) lines))))
+    (should (equal (funcall third (tmuxel-test--agents-text one two none))
+                   '("     $4.10 · ctx 7%" "     $123.40 · +1")))
+    (let ((tmuxel-sidebar-columns t))
+      (should (equal (funcall third (tmuxel-test--agents-text one two none))
+                     '("       $4.10  ctx  7%" "     $123.40           +1")))
+      ;; An agent with nothing to show has no third line.
+      (should (length= (tmuxel-test--agents-text none) 2)))))
+
+(ert-deftest tmuxel-test-sidebar-agent-icons ()
+  (let ((pane '(:id "%1" :session-id "$0" :agent "idle" :spawned-name "me")))
+    (should (string-match-p "^   ○ R me" (car (tmuxel-test--agents-text pane))))
+    (let ((tmuxel-sidebar-agent-icons nil))
+      (should (string-match-p "^   ○ me" (car (tmuxel-test--agents-text pane)))))))
+
+(ert-deftest tmuxel-test-sidebar-short-location ()
+  "The session is left out only while all agents are in one."
+  (let ((a '(:id "%1" :session-id "$0" :session-name "s" :window-index 3 :agent "idle"))
+        (b '(:id "%2" :session-id "$0" :session-name "s" :window-index 4 :agent "idle"))
+        (c '(:id "%3" :session-id "$1" :session-name "t" :window-index 5 :agent "idle"))
+        (ends (lambda (end lines) (string-suffix-p end (car lines)))))
+    (should (funcall ends " s:3" (tmuxel-test--agents-text a b)))
+    (let ((tmuxel-sidebar-short-location t))
+      (should (funcall ends " 3" (tmuxel-test--agents-text a b)))
+      (should (funcall ends " s:3" (tmuxel-test--agents-text a c))))))
+
+(ert-deftest tmuxel-test-sidebar-count-idle ()
+  (let ((tmuxel-agent-counts '(("working" . 1) ("idle" . 5)))
+        (tmuxel-sidebar--width 40))
+    (should (equal (substring-no-properties (tmuxel-sidebar--agent-counts)) "1 working"))
+    (let ((tmuxel-sidebar-count-idle t))
+      (should (equal (substring-no-properties (tmuxel-sidebar--agent-counts))
+                     "1 working · 5 idle"))
+      ;; No room.
+      (let ((tmuxel-sidebar--width 28))
+        (should (equal (substring-no-properties (tmuxel-sidebar--agent-counts))
+                       "1 working"))))))
+
+(ert-deftest tmuxel-test-sidebar-tmux-rows ()
+  "Windows of agents and sessions in the tmux section."
+  (let* ((window (lambda (id index name)
+                   (tmuxel--make-window :id id :index index :name name
+                                        :session-id "$0" :session-name "s")))
+         (w1 (funcall window "@1" 1 "claude"))
+         (w2 (funcall window "@2" 2 "reviewer"))
+         (w3 (funcall window "@3" 3 "\uf2db shell"))
+         (snap (tmuxel--make-snapshot
+                :sessions (list (tmuxel--make-session :id "$0" :name "s" :attached 1))
+                :windows (list w1 w2 w3)
+                :panes (list (tmuxel-test--pane :id "%1" :session-id "$0" :window-id "@1"
+                                                :agent "idle" :command "claude"
+                                                :spawned-name "parser")
+                             (tmuxel-test--pane :id "%2" :session-id "$0" :window-id "@2"
+                                                :agent "idle" :command "claude"
+                                                :spawned-name "reviewer")
+                             (tmuxel-test--pane :id "%3" :session-id "$0" :window-id "@3"
+                                                :command "zsh"))))
+         (tmuxel-icon-functions nil) (tmuxel-sidebar--probe nil)
+         (tmuxel-sidebar--shown nil) (tmuxel-sidebar--width 60)
+         (tmuxel-sidebar--folded (make-hash-table :test #'equal))
+         (text (lambda ()
+                 (with-temp-buffer
+                   (tmuxel-sidebar--insert-session snap (car (tmuxel-snapshot-sessions snap)))
+                   (buffer-string))))
+         (face (lambda (string name)
+                 (get-text-property (string-search name string) 'face string))))
+    (let ((s (funcall text)))
+      ;; An agent looks like one whatever its window is called.
+      (should (eq (funcall face s "parser") 'tmuxel-sidebar-agent))
+      (should (eq (funcall face s "reviewer") 'tmuxel-sidebar-agent))
+      (should (eq (funcall face s "shell") 'tmuxel-sidebar-window))
+      ;; The icon in a window's name has a face of its own.
+      (should (memq 'tmuxel-sidebar-name-icon (funcall face s "\uf2db")))
+      (should (string-match-p "reviewer +idle$" s))
+      (should (string-match-p "s +3 windows · attached\n" s)))
+    (let ((tmuxel-sidebar-repeat-agent-state nil))
+      (should (string-match-p "reviewer$" (funcall text)))
+      ;; Nothing else says it while the agents are folded.
+      (puthash 'agents 'folded tmuxel-sidebar--folded)
+      (should (string-match-p "reviewer +idle$" (funcall text)))
+      (remhash 'agents tmuxel-sidebar--folded))
+    (let ((tmuxel-sidebar-one-line-sessions t))
+      (should (length= (split-string (funcall text) "\n" t) 4))
+      (should-not (string-match-p "windows" (funcall text)))
+      (puthash "$0" 'folded tmuxel-sidebar--folded)
+      (should (string-match-p "\\`[^\n]*s +3 windows\n\\'" (funcall text))))))
 
 (defun tmuxel-test--linked (links &optional max)
   "Return the sidebar's agents section for five agents with LINKS.

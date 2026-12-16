@@ -580,6 +580,7 @@ Everything a row can name has a face of its own:
 | `tmuxel-sidebar-agent`, `-session` | names of agents, of tmux sessions |
 | `tmuxel-sidebar-subagent`, `-command` | what a subagent was asked; a background command |
 | `tmuxel-sidebar-window` | names of tmux windows |
+| `tmuxel-sidebar-name-icon` | an icon-font glyph that a window's name starts with |
 | `tmuxel-sidebar-number` | ages, costs, counts, indexes |
 | `tmuxel-sidebar-model`, `-detail` | an agent's model; paths and other details |
 | `tmuxel-sidebar-tree`, `-fold` | the lines of the tree; the fold markers |
@@ -606,7 +607,30 @@ family. To have the sidebar's font draw them, give `tmuxel-sidebar` a
 `:fontset` that maps the icons' ranges to it.
 
 `tmuxel-sidebar-gauge`, a number of cells, draws an agent's context use
-as a bar: `━━━── 57%` in place of `ctx 57%`.
+as a bar: `━━╾── 50%` in place of `ctx 50%`. It steps by half a cell, so
+10 cells show 20 levels, and it is shorter where the sidebar is narrow.
+
+The rows can say less, or line up better. All of these are off as tmuxel
+comes:
+
+```elisp
+(setq tmuxel-sidebar-columns t              ; cost, context and changes in columns
+      tmuxel-sidebar-agent-icons nil        ; names line up with the lines below them
+      tmuxel-sidebar-short-location t       ; 3, not work:3, while that is enough
+      tmuxel-sidebar-count-idle t           ; "1 working · 5 idle" in the heading
+      tmuxel-sidebar-repeat-agent-state nil ; states of agents in one section only
+      tmuxel-sidebar-one-line-sessions t)   ; the directory beside a session's name
+```
+
+```
+ ▼ agents                       1 working · 1 idle
+   ○ Parser rewrite                              1
+     idle 17m · Opus 5.5 medium
+     $34.03  ━━──────── 19%
+   ● Release notes                               5
+     working 2m · Opus 5.5 medium
+      $1.71  ━━━━────── 38%  +3694 −184
+```
 
 `tmuxel-sidebar-spinner` animates the icon of whatever is working. It is
 a list of frames, each as wide and high as an icon in the sidebar's font:

@@ -183,17 +183,18 @@ A window linked into several sessions counts once."
 
 ;;;; Summary and navigation
 
-(defun tmuxel-agent-summary (&optional with-idle)
+(defun tmuxel-agent-summary (&optional with-idle separator)
   "Return a summary of agent states, such as \"1 blocked 2 working\".
-Idle agents are left out unless WITH-IDLE.  Return nil when there is
-nothing to say.  The counts are as of the last reconcile, which the
-monitor runs while any tmuxel buffer is open."
+Idle agents are left out unless WITH-IDLE.  SEPARATOR goes between the
+states, a space by default.  Return nil when there is nothing to say.
+The counts are as of the last reconcile, which the monitor runs while
+any tmuxel buffer is open."
   (let ((words (delq nil (mapcar (lambda (c)
                                    (unless (and (equal (car c) "idle") (not with-idle))
                                      (propertize (format "%d %s" (cdr c) (car c))
                                                  'face (cdr (tmuxel-agent-word (car c))))))
                                  tmuxel-agent-counts))))
-    (and words (string-join words " "))))
+    (and words (string-join words (or separator " ")))))
 
 ;;;###autoload
 (defun tmuxel-agent-next ()

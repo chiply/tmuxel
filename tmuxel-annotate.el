@@ -116,7 +116,7 @@ A plist: :commands maps a tty to its foreground command line, and
 (defcustom tmuxel-icons
   '((fold-open "▼" "v") (fold-closed "▶" ">")
     (tree-tee "├─" "|-") (tree-end "└─" "`-") (tree-bar "│" "|") (tree-dash "─" "-")
-    (gauge-full "━" "=") (gauge-rest "─" "-")
+    (gauge-full "━" "=") (gauge-half "╾" "-") (gauge-rest "─" "-")
     (blocked "◆" "!") (failed "✗" "x") (done "✓" "+")
     (bell "⚑" "■" "!") (working "●" "*") (running "●" "*")
     (agent "◇" "∙" "?") (serving "◉" "♦" "@") (activity "•" ".")
@@ -129,9 +129,9 @@ status kind (`blocked', `failed', `done', `bell', `working',
 marker (`fold-open', `fold-closed'), a piece of the sidebar's tree
 \(`tree-tee' and `tree-end', two columns wide, lead to a row with and
 without another below it; `tree-bar' and `tree-dash' lengthen them) or
-of its gauge (`gauge-full', `gauge-rest').  Kinds without an entry,
-such as `session', get no icon unless `tmuxel-icon-functions' gives
-one."
+of its gauge (`gauge-full', `gauge-half', `gauge-rest').  Kinds without
+an entry, such as `session', get no icon unless `tmuxel-icon-functions'
+gives one."
   :type '(alist :key-type symbol :value-type (repeat string))
   :group 'tmuxel)
 
