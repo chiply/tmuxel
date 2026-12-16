@@ -151,6 +151,7 @@ shrunk to fit. Moving through the list never makes rows jump.
 | `s` | `tmuxel-switch-session` | sessions, like `PREFIX s` |
 | `p` | `tmuxel-switch-pane` | windows and their panes |
 | `a` | `tmuxel-act` | action menu on a session or window (works without Embark) |
+| `RET` | `tmuxel-terminal` | a new shell in this directory, at the end of a session (`tmuxel-terminal-session`, or the first) |
 | `l` | `tmuxel-list` | live table of every window |
 | `j` | `tmuxel-project` | this project's session, created in its root if missing |
 | `x` | `tmuxel-send-dwim` | send the region, or the current line, to this buffer's pane |
@@ -724,6 +725,8 @@ line of the entry at point.
 **Actions**
 
 - `tmuxel-actions`: the action registry.
+- `tmuxel-terminal-session`: the session `tmuxel-terminal` opens shells in,
+  created when missing; nil for the first one.
 - `tmuxel-confirm-destructive`: ask before killing or respawning.
 - `tmuxel-layouts`: layouts offered by the layout action.
 

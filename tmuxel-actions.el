@@ -485,6 +485,43 @@ argument, or elsewhere, TARGET is read with completion."
   (interactive)
   (tmuxel-action-new-session))
 
+;;;; A terminal, quickly
+
+(defcustom tmuxel-terminal-session nil
+  "Name of the tmux session `tmuxel-terminal' opens its windows in.
+It is created when missing.  With nil, the first session there is."
+  :type '(choice (const :tag "The first session" nil) string)
+  :group 'tmuxel)
+
+;;;###autoload
+(defun tmuxel-terminal ()
+  "Open a new shell, in a new window at the end of a tmux session.
+The session is `tmuxel-terminal-session'.  The shell starts in this
+buffer's directory, when that is a local one.  Return the buffer."
+  (interactive)
+  (let* ((sessions (tmuxel--sort-sessions (tmuxel-snapshot-sessions (tmuxel-snapshot))))
+         (session (if tmuxel-terminal-session
+                      (seq-find (lambda (s)
+                                  (equal (tmuxel-session-name s) tmuxel-terminal-session))
+                                sessions)
+                    (car sessions)))
+         (dir (and (not (file-remote-p default-directory))
+                   (file-directory-p default-directory)
+                   (list "-c" (expand-file-name default-directory)))))
+    (tmuxel-open
+     (string-trim
+      (apply #'tmuxel--call
+             (append (if session
+                         ;; After the last one: a session alone as the
+                         ;; target means its first free index.
+                         (list "new-window" "-a" "-t"
+                               (concat (tmuxel-session-id session) ":{end}"))
+                       (append '("new-session")
+                               (and tmuxel-terminal-session
+                                    (list "-s" tmuxel-terminal-session))))
+                     '("-d" "-P" "-F" "#{session_id}:#{window_id}")
+                     dir))))))
+
 (provide 'tmuxel-actions)
 
 ;;; tmuxel-actions.el ends here

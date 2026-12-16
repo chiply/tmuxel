@@ -136,6 +136,7 @@ With prefix argument ACT, choose an action to run on it instead."
   "s" #'tmuxel-switch-session
   "p" #'tmuxel-switch-pane
   "a" #'tmuxel-act
+  "RET" #'tmuxel-terminal
   "c" #'tmuxel-new-window
   "C" #'tmuxel-new-session
   "r" #'tmuxel-rename-window

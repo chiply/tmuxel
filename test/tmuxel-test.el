@@ -1248,6 +1248,38 @@ The result is (TARGET SECTION COLUMN)."
       (goto-char (tmuxel-sidebar--restore place))
       (should (eq (get-text-property (point) 'tmuxel-fold) 'tmux)))))
 
+(ert-deftest tmuxel-test-terminal ()
+  "A new shell goes last in its session, whatever indexes are free."
+  (tmuxel-test--with-server
+    (let ((names (lambda (session)
+                   (split-string (tmuxel-test--tmux "list-windows" "-t" (concat "=" session)
+                                                    "-F" "#{window_index}")
+                                 "\n" t)))
+          (home (lambda (buffer) (car (buffer-local-value 'tmuxel--home buffer))))
+          (default-directory (file-name-as-directory (file-truename temporary-file-directory))))
+      ;; A gap in alpha, 0 _ 2.
+      (tmuxel--call "kill-window" "-t" (tmuxel-test--target "alpha" 1))
+      (let* ((tmuxel-terminal-session "alpha")
+             (buffer (tmuxel-terminal)))
+        (should (equal (funcall home buffer) (tmuxel-test--session-id "alpha")))
+        (should (equal (funcall names "alpha") '("0" "2" "3")))
+        (should (equal (cdr (buffer-local-value 'tmuxel--home buffer))
+                       (tmuxel-test--window-id "alpha" 3)))
+        (should (tmuxel-test--wait
+                 (lambda ()
+                   (equal (file-name-as-directory
+                           (tmuxel-test--tmux "display-message" "-p" "-t"
+                                              (tmuxel-test--target "alpha" 3)
+                                              "#{pane_current_path}"))
+                          default-directory)))))
+      ;; By default the first session; a remote directory is left out.
+      (let ((tmuxel-terminal-session nil) (default-directory "/ssh:nowhere.invalid:/tmp/"))
+        (should (equal (funcall home (tmuxel-terminal)) (tmuxel-test--session-id "zeta"))))
+      ;; Named, but not there yet.
+      (let* ((tmuxel-terminal-session "scratch") (buffer (tmuxel-terminal)))
+        (should (equal (funcall home buffer) (tmuxel-test--session-id "scratch")))
+        (should (length= (funcall names "scratch") 1))))))
+
 (ert-deftest tmuxel-test-row-highlight ()
   ;; The tree row shown in place of the candidate carries the matches
   ;; of the minibuffer input, and the stored row is left untouched.
