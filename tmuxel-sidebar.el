@@ -944,8 +944,11 @@ more text properties for the whole row."
                   (concat (or bar " ") gutter (substring line 1))
                 line)
               "\n"))
+    ;; A list of the row's own: Emacs lights up all text around the mouse
+    ;; whose `mouse-face' is the same object, so one symbol for every row
+    ;; would light up the whole section.
     (add-text-properties start (point)
-                         `(tmuxel-target ,target mouse-face highlight
+                         `(tmuxel-target ,target mouse-face ,(list 'highlight)
                            help-echo "RET: open  TAB: fold  ?: keys" ,@props))
     (when mark
       (put-text-property start (point) 'tmuxel-shown mark))
@@ -1876,7 +1879,7 @@ SECTION, `agents' or `tmux', folds on it."
             "\n")
     (add-face-text-property start (point) 'tmuxel-sidebar-heading-line t)
     (add-text-properties start (point) `(tmuxel-fold ,section tmuxel-fold-type ,section
-                                         mouse-face highlight help-echo "TAB: fold"))))
+                                         mouse-face ,(list 'highlight) help-echo "TAB: fold"))))
 
 (defun tmuxel-sidebar--extent (snap)
   "Return how much there is in SNAP: \"4s 18w 25p\".

@@ -1690,6 +1690,16 @@ The agents are %1 to %5, %5 started by %4.  MAX is `tmuxel-sidebar-links'."
     (should-not (tmuxel-sidebar--unnamed-agent (funcall window "claude.exe")
                                                (list pane pane)))))
 
+;; Emacs lights up the text around the mouse whose `mouse-face' is eq.
+(ert-deftest tmuxel-test-sidebar-mouse-face ()
+  "The mouse lights up one row, all of it, and not its neighbours."
+  (with-temp-buffer
+    (tmuxel-sidebar--row "%1" nil '(" a1" " a2"))
+    (tmuxel-sidebar--row "%2" nil '(" b1"))
+    (should (= (next-single-property-change 1 'mouse-face) 9))
+    (should (eq (get-text-property 1 'tmuxel-target) (get-text-property 8 'tmuxel-target)))
+    (should (get-text-property 9 'mouse-face))))
+
 (ert-deftest tmuxel-test-sidebar-entry-range ()
   "The entry at point is all its lines, and a heading's is its own."
   (with-temp-buffer
