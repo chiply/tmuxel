@@ -103,13 +103,14 @@ dollars, a string), AGENT-CTX (percent of the context window used),
 AGENT-SESSION (the agent's own session name) and AGENT-TASKS (a file
 listing its subagents and background commands) and AGENT-PROMPT-AT
 (when you last sent it a prompt) come from `tmuxel-agent-meta-options',
-and AGENT-LINKS from `tmuxel-agent-links-option'."
+AGENT-LINKS from `tmuxel-agent-links-option' and AGENT-NOTE from
+`tmuxel-agent-note-option'."
   session-id session-name window-id window-index window-name
   id index command path title pid active width height host dead
   dead-status in-mode tty agent agent-name agent-at spawned-by spawned-name
   cmd-state cmd cmd-status cmd-started cmd-finished
   agent-model agent-effort agent-cost agent-ctx agent-session agent-tasks
-  agent-prompt-at agent-links)
+  agent-prompt-at agent-links agent-note)
 
 (cl-defstruct (tmuxel-client (:constructor tmuxel--make-client)
                              (:copier nil))
@@ -163,6 +164,10 @@ Space-separated KIND:PANE or KIND:PANE:UNTIL, as in
 the epoch second after which that no longer holds.  The sidebar draws
 them; see `tmuxel-sidebar-links'.")
 
+(defconst tmuxel-agent-note-option "@agent_note"
+  "The pane user option holding the note you put on an agent.
+One line of your own, which `tmuxel-note' sets and the sidebar shows.")
+
 (defconst tmuxel-session-order-option "@tmuxel_session_order"
   "The global option holding the order you gave sessions, as their ids.
 tmux keeps no order of its own; tmuxel lists sessions in this one
@@ -205,7 +210,7 @@ hook: preexec sets running, precmd sets ok or failed.")
     pane_in_mode pane_tty ,tmuxel-agent-option ,tmuxel-agent-name-option
     ,tmuxel-agent-time-option @spawned_by @spawned_name
     ,@tmuxel-command-options ,@tmuxel-agent-meta-options
-    ,tmuxel-agent-links-option))
+    ,tmuxel-agent-links-option ,tmuxel-agent-note-option))
 
 (defconst tmuxel--client-fields
   '(client_name client_tty session_id session_name window_id client_flags
@@ -321,7 +326,7 @@ Signal `tmuxel-error' with tmux's message on failure."
        ,pid ,active ,width ,height ,host ,dead ,dead-status ,in-mode ,tty ,agent
        ,agent-name ,agent-at ,spawned-by ,spawned-name
        ,cmd-state ,cmd ,cmd-status ,cmd-started ,cmd-finished
-       ,model ,effort ,cost ,ctx ,session ,tasks ,prompt-at ,links)
+       ,model ,effort ,cost ,ctx ,session ,tasks ,prompt-at ,links ,note)
      (tmuxel--make-pane
       :session-id sid :session-name sname :window-id wid
       :window-index (tmuxel--int windex) :window-name wname :id id
@@ -347,7 +352,8 @@ Signal `tmuxel-error' with tmux's message on failure."
       :agent-session (tmuxel--nonempty session)
       :agent-tasks (tmuxel--nonempty tasks)
       :agent-prompt-at (tmuxel--int prompt-at)
-      :agent-links (tmuxel--nonempty links)))
+      :agent-links (tmuxel--nonempty links)
+      :agent-note (tmuxel--nonempty note)))
     (`("O" ,order) (cons 'order (split-string order " " t)))
     (`("C" ,name ,tty ,sid ,sname ,wid ,flags ,pid)
      (tmuxel--make-client :name name :tty tty :session-id sid

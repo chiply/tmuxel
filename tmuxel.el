@@ -157,6 +157,7 @@ With prefix argument ACT, choose an action to run on it instead."
   "j" #'tmuxel-project
   "l" #'tmuxel-list
   "n" #'tmuxel-agent-next
+  "N" #'tmuxel-note
   "b" #'tmuxel-sidebar
   "g" #'tmuxel-reconcile)
 

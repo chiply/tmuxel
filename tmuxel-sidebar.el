@@ -249,6 +249,10 @@ With a background and `:extend' it makes a band."
 (defface tmuxel-sidebar-older '((t :inherit shadow :weight normal))
   "Face for the name of an agent idle for longer; see `tmuxel-sidebar-fade'.")
 
+(defface tmuxel-sidebar-note '((t))
+  "Face of the note you put on an agent; see `tmuxel-sidebar-note'."
+  :group 'tmuxel-sidebar)
+
 (defface tmuxel-sidebar-link-waits '((t :inherit default))
   "Face of the link from an agent to one it waits for.")
 
@@ -928,6 +932,9 @@ See `tmuxel-sidebar-companion-function'; nil when that is nil."
          (propertize (tmuxel--glyph "▌" "|") 'face 'tmuxel-sidebar-companion))
         (t " ")))
 
+(defconst tmuxel-sidebar--help-echo "RET: open  TAB: fold  ?: keys"
+  "What the mouse says over a row.")
+
 (defun tmuxel-sidebar--row (target mark lines &rest props)
   "Insert LINES as one row opening TARGET.
 MARK, from `tmuxel-sidebar--mark', draws a bar in the first column of
@@ -949,7 +956,7 @@ more text properties for the whole row."
     ;; would light up the whole section.
     (add-text-properties start (point)
                          `(tmuxel-target ,target mouse-face ,(list 'highlight)
-                           help-echo "RET: open  TAB: fold  ?: keys" ,@props))
+                           help-echo ,tmuxel-sidebar--help-echo ,@props))
     (when mark
       (put-text-property start (point) 'tmuxel-shown mark))
     (when (tmuxel-sidebar--companion-p target)
@@ -1446,8 +1453,9 @@ See `tmuxel-sidebar-short-location'."
 (defun tmuxel-sidebar--insert-agent (node depth &optional trunk last)
   "Insert agent NODE, a (PANE . CHILDREN), DEPTH levels into the tree.
 For TRUNK and LAST see `tmuxel-sidebar--branch'.
-Its first line names it, the second says its state, model and effort,
-the third its cost and context use; its subagents and background
+Its first line names it, then comes your note, if there is one; the
+next says its state, model and effort, the last its cost and context
+use; its subagents and background
 commands follow (see `tmuxel-sidebar-tasks')."
   (let* ((p (car node))
          (state (tmuxel-pane-agent p))
@@ -1466,6 +1474,7 @@ commands follow (see `tmuxel-sidebar-tasks')."
                         'face 'tmuxel-sidebar-detail)))
          (model (tmuxel-sidebar--model p))
          (pid (tmuxel-pane-id p))
+         (note (tmuxel-pane-agent-note p))
          (tasks (tmuxel-sidebar-tasks p))
          (foldable (or (cdr node) tasks))
          (folded (and foldable (tmuxel-sidebar--folded-p 'agent pid)))
@@ -1499,6 +1508,11 @@ commands follow (see `tmuxel-sidebar-tasks')."
                           (propertize (tmuxel-sidebar--agent-label p)
                                       'face (tmuxel-sidebar--agent-face p)))
                   (propertize (tmuxel-sidebar--location p) 'face 'tmuxel-sidebar-number))
+                 (and note
+                      (tmuxel-sidebar--clip
+                       (concat pad (tmuxel--icon-prefix 'note p)
+                               (propertize note 'face 'tmuxel-sidebar-note))
+                       0))
                  (tmuxel-sidebar--clip
                   (concat pad state-text
                           (cond (model (concat sep model))
@@ -1508,7 +1522,9 @@ commands follow (see `tmuxel-sidebar-tasks')."
                                 (t "")))
                   0)
                  (and usage (tmuxel-sidebar--clip (concat pad usage) 0))))
-     'tmuxel-depth depth 'tmuxel-fold (and foldable pid) 'tmuxel-fold-type 'agent)
+     'tmuxel-depth depth 'tmuxel-fold (and foldable pid) 'tmuxel-fold-type 'agent
+     ;; All of it, where the line was too short.
+     'help-echo (concat (and note (concat note "\n")) tmuxel-sidebar--help-echo))
     (unless folded
       (cl-loop for (child . more) on (cdr node)
                do (tmuxel-sidebar--insert-agent child (1+ depth) below
@@ -2517,6 +2533,12 @@ On a session, move the session one place later in the list."
   "Send a line of text to the window or pane at point."
   ((window pane) tmuxel-action-send-line))
 
+(tmuxel-sidebar-define-action tmuxel-sidebar-note
+  "Put a note of one line on the agent at point, or change it.
+Say what the states cannot: whom or what you are waiting for.  An empty
+note takes it away.  It is kept on the tmux pane, so it outlives Emacs."
+  ((window pane) tmuxel-action-note))
+
 (tmuxel-sidebar-define-action tmuxel-sidebar-capture
   "Show the scrollback of the window or pane at point."
   :open ((window pane) tmuxel-action-capture))
@@ -2537,7 +2559,7 @@ On a session, move the session one place later in the list."
     ("u" . "unmark") ("U" . "unmark all") ("w" . "pick up") ("y" . "drop after")
     ("Y" . "drop before") ("M" . "move to") ("<" . "up") (">" . "down")
     ("e" . "edit as text") ("|" . "split right") ("_" . "split below") ("s" . "swap")
-    ("b" . "break pane") ("z" . "zoom") ("x" . "send") ("v" . "scrollback")
+    ("b" . "break pane") ("z" . "zoom") ("i" . "note") ("x" . "send") ("v" . "scrollback")
     ("R" . "respawn") ("." . "all actions") ("a" . "next agent") ("g" . "refresh"))
   "The sidebar's keys and what they do, for `tmuxel-sidebar-help'.")
 
@@ -2764,6 +2786,7 @@ in this map with `evil-define-key*' for the normal state."
   ">" #'tmuxel-sidebar-move-down
   "b" #'tmuxel-sidebar-break
   "z" #'tmuxel-sidebar-zoom
+  "i" #'tmuxel-sidebar-note
   "x" #'tmuxel-sidebar-send
   "v" #'tmuxel-sidebar-capture
   "R" #'tmuxel-sidebar-respawn

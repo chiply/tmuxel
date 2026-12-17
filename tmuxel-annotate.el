@@ -114,7 +114,7 @@ A plist: :commands maps a tty to its foreground command line, and
 ;;;; Icons
 
 (defcustom tmuxel-icons
-  '((fold-open "▼" "v") (fold-closed "▶" ">")
+  '((fold-open "▼" "v") (fold-closed "▶" ">") (note "✎" "#")
     (tree-tee "├─" "|-") (tree-end "└─" "`-") (tree-bar "│" "|") (tree-dash "─" "-")
     (gauge-full "━" "=") (gauge-half "╾" "-") (gauge-rest "─" "-")
     (blocked "◆" "!") (failed "✗" "x") (done "✓" "+")

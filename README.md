@@ -165,6 +165,7 @@ shrunk to fit. Moving through the list never makes rows jump.
 | `r` / `R` | `tmuxel-rename-window` / `tmuxel-rename-session` | |
 | `k` / `K` | `tmuxel-kill-window` / `tmuxel-kill-session` | |
 | `m`, `<`, `>` | `tmuxel-move-window`, `-left`, `-right` | move to another session, or along the window list |
+| `N` | `tmuxel-note` | a one-line note on the window's agent, shown in the sidebar |
 | `g` | `tmuxel-reconcile` | resync buffers by hand |
 
 In a tmuxel buffer, window and session commands act on that buffer's own
@@ -236,6 +237,7 @@ plain frame and as the theme's own hues elsewhere.
 | `e`, `C-x C-q` | edit the whole tree as text (`tmuxel-edit`) |
 | `s` | swap the window or pane with another |
 | `b`, `z` | break the pane out into its own window, toggle zoom |
+| `i` | put a one-line note on the agent, such as whom you are waiting for; empty takes it away |
 | `x`, `v`, `R` | send a line of text, show the scrollback, respawn |
 | `.` | every action for the row (`tmuxel-actions`) |
 | `a`, `g`, `?` | jump to the agent that wants you, refresh, list these keys |
@@ -337,6 +339,7 @@ Pane user options carry everything, so any agent can publish them:
 | `@agent_model`, `@agent_effort` | a status-line script | e.g. `Opus 5.5`, `xhigh` |
 | `@agent_cost`, `@agent_ctx` | the status-line script | session cost in dollars, percent of the context window used |
 | `@agent_links` | a script through which agents talk | its links to other agents (see `tmuxel-sidebar-links`) |
+| `@agent_note` | you, with `i` in the sidebar or `tmuxel-note` | a line of your own, shown under the agent's name |
 | `@agent_session` | the status-line script | the agent's own session name |
 | `@agent_tasks`, `@agent_tasks_at` | a hook on subagent and tool events | a JSON-lines file of subagents and background commands, and when it changed |
 

@@ -351,6 +351,23 @@ See `tmuxel-capture-mode'."
   (let ((other (tmuxel-read-target "Swap with pane: " '(pane))))
     (tmuxel--run "swap-pane" "-d" "-s" target "-t" other)))
 
+(defun tmuxel-action-note (target)
+  "Put a note of one line on TARGET, a pane or a window's active pane.
+An empty one takes the note away."
+  (let* ((id (string-trim (tmuxel--call "display-message" "-p" "-t" target "#{pane_id}")))
+         (pane (tmuxel--record id))
+         (note (read-string
+                (format "Note on %s (empty for none): "
+                        (or (tmuxel-pane-agent-session pane) (tmuxel-pane-spawned-name pane)
+                            (tmuxel--label id)))
+                (tmuxel-pane-agent-note pane)))
+         (note (string-trim (replace-regexp-in-string "[[:cntrl:][:space:]]+" " " note))))
+    (if (string-empty-p note)
+        (tmuxel--run "set-option" "-pu" "-t" id tmuxel-agent-note-option)
+      (tmuxel--run "set-option" "-p" "-t" id "--" tmuxel-agent-note-option
+                   ;; tmux takes a last `;' for the end of the command.
+                   (replace-regexp-in-string ";\\'" "\\\\;" note)))))
+
 (defun tmuxel-action-title-pane (target)
   "Set the title of pane TARGET."
   (tmuxel--run "select-pane" "-t" target "-T"
@@ -389,6 +406,7 @@ See `tmuxel-capture-mode'."
     (window  "|"   tmuxel-action-split-horizontally    "split side by side")
     (window  "-"   tmuxel-action-split-vertically      "split top/bottom")
     (window  "z"   tmuxel-action-zoom                  "zoom active pane")
+    (window  "n"   tmuxel-action-note                  "note")
     (window  "x"   tmuxel-action-send-line             "send text")
     (window  "X"   tmuxel-action-send-keys             "send keys")
     (window  "C"   tmuxel-action-capture               "capture scrollback")
@@ -402,6 +420,7 @@ See `tmuxel-capture-mode'."
     (pane    "|"   tmuxel-action-split-horizontally    "split side by side")
     (pane    "-"   tmuxel-action-split-vertically      "split top/bottom")
     (pane    "z"   tmuxel-action-zoom                  "zoom")
+    (pane    "n"   tmuxel-action-note                  "note")
     (pane    "x"   tmuxel-action-send-line             "send text")
     (pane    "X"   tmuxel-action-send-keys             "send keys")
     (pane    "C"   tmuxel-action-capture               "capture scrollback")
@@ -477,6 +496,8 @@ argument, or elsewhere, TARGET is read with completion."
 (tmuxel-define-command tmuxel-new-window window tmuxel-action-new-window "New window after: ")
 (tmuxel-define-command tmuxel-capture window tmuxel-action-capture "Capture window: ")
 (tmuxel-define-command tmuxel-send-string window tmuxel-action-send-line "Send text to window: ")
+;;;###autoload (autoload 'tmuxel-note "tmuxel-actions" nil t)
+(tmuxel-define-command tmuxel-note window tmuxel-action-note "Note on window: ")
 (tmuxel-define-command tmuxel-rename-session session tmuxel-action-rename-session "Rename session: ")
 (tmuxel-define-command tmuxel-kill-session session tmuxel-action-kill-session "Kill session: ")
 

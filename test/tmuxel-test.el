@@ -1334,6 +1334,41 @@ The result is (TARGET SECTION COLUMN)."
 
 ;;;; Sidebar: agent details, tasks, marks, actions
 
+(ert-deftest tmuxel-test-sidebar-note ()
+  "A note has a line under the agent's name, and all of it in the tooltip."
+  (let ((tmuxel-sidebar--shown nil)
+        (tmuxel-icon-functions nil)
+        (note (concat "waiting for Sam " (make-string 80 ?x))))
+    (dolist (n (list nil note))
+      (with-temp-buffer
+        (tmuxel-sidebar--insert-agent
+         (list (tmuxel-test--pane :agent "idle" :agent-session "parser" :agent-note n
+                                  :session-id "$0" :session-name "s" :window-id "@1"
+                                  :window-index 1 :window-name "w"))
+         0)
+        (let ((lines (split-string (buffer-string) "\n" t)))
+          (should (= (length lines) (if n 3 2)))
+          (should (string-match-p "parser" (car lines)))
+          (should (string-match-p "idle" (car (last lines))))
+          (when n
+            (should (string-match-p "\\`     [✎#] waiting for Sam x+…\\'" (nth 1 lines)))
+            (should (string-prefix-p note (get-text-property 1 'help-echo)))))))))
+
+(ert-deftest tmuxel-test-note ()
+  "A note is one line on the pane, whatever is in it; an empty one goes."
+  (tmuxel-test--with-server
+    (let* ((target (tmuxel-test--target "alpha" 1))
+           (id (tmuxel-test--pane-of target))
+           (ask (lambda (answer)
+                  (cl-letf (((symbol-function 'read-string) (lambda (&rest _) answer)))
+                    (tmuxel-action-note target))
+                  (tmuxel-pane-agent-note
+                   (seq-find (lambda (p) (equal (tmuxel-pane-id p) id))
+                             (tmuxel-snapshot-panes (tmuxel-snapshot)))))))
+      (should (equal (funcall ask "  waiting for Sam\n on #{pane_id}  ") "waiting for Sam on #{pane_id}"))
+      (should (equal (funcall ask "- 50% #[bold] \"é\" 'ok' $HOME;") "- 50% #[bold] \"é\" 'ok' $HOME;"))
+      (should-not (funcall ask " ")))))
+
 (ert-deftest tmuxel-test-sidebar-agent-details ()
   (let* ((now (truncate (float-time)))
          (pane (tmuxel-test--pane :agent "working" :agent-name "claude" :agent-at (- now 180)
