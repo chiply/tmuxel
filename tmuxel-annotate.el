@@ -373,8 +373,8 @@ zoom), then whether W was the session's last window."
                (and (tmuxel-window-last w) '("last" . tmuxel-annotation-state))))))
 
 (defun tmuxel--pane-state (p)
-  "Return the states of pane P: its agent, a dead pane's exit, its mode,
-whether it floats."
+  "Return the states of pane P.
+Its agent, a dead pane's exit, its mode and whether it floats."
   (tmuxel--words
    (delq nil
          (list (tmuxel-agent-word (tmuxel-pane-agent p))
