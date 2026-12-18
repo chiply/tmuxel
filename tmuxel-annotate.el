@@ -367,17 +367,27 @@ zoom), then whether W was the session's last window."
                (and (tmuxel-window-activity-flag w) '("activity" . tmuxel-annotation-flags))
                (and (tmuxel-window-silence w) '("silent" . tmuxel-annotation-flags))
                (and (tmuxel-window-synced w) '("synced" . tmuxel-annotation-flags))
-               (and (tmuxel-window-in-mode w) '("copy mode" . tmuxel-annotation-state))
+               (and (tmuxel-window-in-mode w)
+                    (cons (tmuxel--mode-word (tmuxel-window-mode w)) 'tmuxel-annotation-state))
                (and (tmuxel-window-zoomed w) '("zoomed" . tmuxel-annotation-state))
                (and (tmuxel-window-last w) '("last" . tmuxel-annotation-state))))))
 
 (defun tmuxel--pane-state (p)
-  "Return the states of pane P: its agent, a dead pane's exit, copy mode."
+  "Return the states of pane P: its agent, a dead pane's exit, its mode,
+whether it floats."
   (tmuxel--words
    (delq nil
          (list (tmuxel-agent-word (tmuxel-pane-agent p))
                (and (tmuxel-pane-dead p) (tmuxel--exit-word (tmuxel-pane-dead-status p)))
-               (and (tmuxel-pane-in-mode p) '("copy mode" . tmuxel-annotation-state))))))
+               (and (tmuxel-pane-in-mode p)
+                    (cons (tmuxel--mode-word (tmuxel-pane-mode p)) 'tmuxel-annotation-state))
+               (and (tmuxel-pane-floating p) '("floating" . tmuxel-annotation-state))))))
+
+(defun tmuxel--mode-word (mode)
+  "The word for a pane in tmux MODE (copy-mode, view-mode...)."
+  (if (and mode (string-suffix-p "-mode" mode))
+      (concat (substring mode 0 -5) " mode")
+    "copy mode"))
 
 (defun tmuxel--open-field (session-id window-id)
   "Return the open-in-Emacs field of SESSION-ID:WINDOW-ID.

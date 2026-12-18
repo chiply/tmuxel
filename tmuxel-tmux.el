@@ -79,15 +79,16 @@ sessions with this prefix from all of its listings."
 (cl-defstruct (tmuxel-window (:constructor tmuxel--make-window)
                              (:copier nil))
   "A window as linked into one session.
-COMMAND, PATH, TITLE, TTY, PID, IN-MODE, SYNCED, DEAD and DEAD-STATUS
-describe its active pane.  BELL, ACTIVITY-FLAG and SILENCE are the
+COMMAND, PATH, TITLE, TTY, PID, IN-MODE, MODE (the mode's name, such as
+copy-mode or view-mode), SYNCED, DEAD and DEAD-STATUS describe its
+active pane.  BELL, ACTIVITY-FLAG and SILENCE are the
 alerts tmux has raised on it; LAST marks the session's previous window.
 AGENTS lists the agent states published on its panes (see
 `tmuxel-agent-option'), one string per pane that has one."
   session-id session-name id index name flags panes active
-  activity layout width height command path title host
+  activity width height command path title host
   bell activity-flag silence zoomed last in-mode synced dead dead-status
-  tty pid agents)
+  tty pid agents mode)
 
 (cl-defstruct (tmuxel-pane (:constructor tmuxel--make-pane)
                            (:copier nil))
@@ -104,13 +105,16 @@ AGENT-SESSION (the agent's own session name) and AGENT-TASKS (a file
 listing its subagents and background commands) and AGENT-PROMPT-AT
 (when you last sent it a prompt) come from `tmuxel-agent-meta-options',
 AGENT-LINKS from `tmuxel-agent-links-option' and AGENT-NOTE from
-`tmuxel-agent-note-option'."
+`tmuxel-agent-note-option'.  MODE names the mode the pane is in (such
+as copy-mode), and FLOATING is non-nil for a floating pane (tmux 3.8).
+Floating panes showing a tree (the PREFIX s / w choosers) are left
+out of snapshots: they come and go with the chooser."
   session-id session-name window-id window-index window-name
   id index command path title pid active width height host dead
   dead-status in-mode tty agent agent-name agent-at spawned-by spawned-name
   cmd-state cmd cmd-status cmd-started cmd-finished
   agent-model agent-effort agent-cost agent-ctx agent-session agent-tasks
-  agent-prompt-at agent-links agent-note)
+  agent-prompt-at agent-links agent-note mode floating)
 
 (cl-defstruct (tmuxel-client (:constructor tmuxel--make-client)
                              (:copier nil))
@@ -194,14 +198,15 @@ hook: preexec sets running, precmd sets ok or failed.")
 
 (defconst tmuxel--window-fields
   `(session_id session_name window_id window_index window_name window_flags
-    window_panes window_active window_activity window_layout window_width
+    window_panes window_active window_activity window_width
     window_height pane_current_command pane_current_path pane_title host_short
     window_bell_flag window_activity_flag window_silence_flag
     window_zoomed_flag window_last_flag pane_in_mode pane_synchronized
     pane_dead pane_dead_status pane_tty pane_pid
     ;; Every pane's agent state, space separated: the window's own
     ;; option would only be its active pane's.
-    ,(concat "P:#{" tmuxel-agent-option "} ")))
+    ,(concat "P:#{" tmuxel-agent-option "} ")
+    pane_mode))
 
 (defconst tmuxel--pane-fields
   `(session_id session_name window_id window_index window_name pane_id
@@ -210,7 +215,8 @@ hook: preexec sets running, precmd sets ok or failed.")
     pane_in_mode pane_tty ,tmuxel-agent-option ,tmuxel-agent-name-option
     ,tmuxel-agent-time-option @spawned_by @spawned_name
     ,@tmuxel-command-options ,@tmuxel-agent-meta-options
-    ,tmuxel-agent-links-option ,tmuxel-agent-note-option))
+    ,tmuxel-agent-links-option ,tmuxel-agent-note-option
+    pane_mode pane_floating_flag))
 
 (defconst tmuxel--client-fields
   '(client_name client_tty session_id session_name window_id client_flags
@@ -308,25 +314,28 @@ Signal `tmuxel-error' with tmux's message on failure."
       :grouped (tmuxel--flag grouped)
       :created (tmuxel--int created) :activity (tmuxel--int activity)))
     (`("W" ,sid ,sname ,id ,index ,name ,flags ,panes ,active ,activity
-       ,layout ,width ,height ,command ,path ,title ,host ,bell ,act ,silence
-       ,zoomed ,last ,in-mode ,synced ,dead ,dead-status ,tty ,pid ,agents)
+       ,width ,height ,command ,path ,title ,host ,bell ,act ,silence
+       ,zoomed ,last ,in-mode ,synced ,dead ,dead-status ,tty ,pid ,agents
+       ,mode)
      (tmuxel--make-window
       :session-id sid :session-name sname :id id :index (tmuxel--int index)
       :name name :flags flags :panes (tmuxel--int panes)
       :active (tmuxel--flag active) :activity (tmuxel--int activity)
-      :layout layout :width (tmuxel--int width) :height (tmuxel--int height)
+      :width (tmuxel--int width) :height (tmuxel--int height)
       :command command :path path :title title :host host
       :bell (tmuxel--flag bell) :activity-flag (tmuxel--flag act)
       :silence (tmuxel--flag silence) :zoomed (tmuxel--flag zoomed)
       :last (tmuxel--flag last) :in-mode (tmuxel--flag in-mode)
       :synced (tmuxel--flag synced) :dead (tmuxel--flag dead)
       :dead-status (tmuxel--int dead-status) :tty tty :pid (tmuxel--int pid)
-      :agents (split-string agents " " t)))
+      :agents (split-string agents " " t)
+      :mode (tmuxel--nonempty mode)))
     (`("P" ,sid ,sname ,wid ,windex ,wname ,id ,index ,command ,path ,title
        ,pid ,active ,width ,height ,host ,dead ,dead-status ,in-mode ,tty ,agent
        ,agent-name ,agent-at ,spawned-by ,spawned-name
        ,cmd-state ,cmd ,cmd-status ,cmd-started ,cmd-finished
-       ,model ,effort ,cost ,ctx ,session ,tasks ,prompt-at ,links ,note)
+       ,model ,effort ,cost ,ctx ,session ,tasks ,prompt-at ,links ,note
+       ,mode ,floating)
      (tmuxel--make-pane
       :session-id sid :session-name sname :window-id wid
       :window-index (tmuxel--int windex) :window-name wname :id id
@@ -353,7 +362,8 @@ Signal `tmuxel-error' with tmux's message on failure."
       :agent-tasks (tmuxel--nonempty tasks)
       :agent-prompt-at (tmuxel--int prompt-at)
       :agent-links (tmuxel--nonempty links)
-      :agent-note (tmuxel--nonempty note)))
+      :agent-note (tmuxel--nonempty note)
+      :mode (tmuxel--nonempty mode) :floating (tmuxel--flag floating)))
     (`("O" ,order) (cons 'order (split-string order " " t)))
     (`("C" ,name ,tty ,sid ,sname ,wid ,flags ,pid)
      (tmuxel--make-client :name name :tty tty :session-id sid
@@ -372,7 +382,10 @@ Signal `tmuxel-error' with tmux's message on failure."
               (push rec helpers)
             (push rec sessions)))
          ((tmuxel-window-p rec) (push rec windows))
-         ((tmuxel-pane-p rec) (push rec panes))
+         ((tmuxel-pane-p rec)
+          (unless (and (tmuxel-pane-floating rec)
+                       (equal (tmuxel-pane-mode rec) "tree-mode"))
+            (push rec panes)))
          ((tmuxel-client-p rec) (push rec clients)))))
     (tmuxel--make-snapshot
      :sessions (tmuxel--sort-sessions (nreverse sessions))

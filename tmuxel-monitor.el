@@ -99,12 +99,15 @@ see the server change too (a dashboard redraws from here).")
 ;; second.
 (defconst tmuxel--monitor-subscription
   (concat "tmuxel-titles::"
-          "#{S:#{W:#{P:#{pane_id}=#{pane_title}=#{" tmuxel-agent-option "}"
+          ;; Not the helper sessions: they show the same windows again.
+          "#{S:#{?#{m:" tmuxel-helper-prefix "*,#{session_name}},,"
+          "#{W:#{P:#{pane_id}=#{pane_title}=#{" tmuxel-agent-option "}"
           "=#{" tmuxel-agent-tasks-time-option "}"
           "=#{" tmuxel-agent-links-option "}"
           "=#{" tmuxel-agent-note-option "}"
+          "=#{@cmd_state}"
           "=#{pane_current_path}"
-          tmuxel--sep "}}}")
+          tmuxel--sep "}}}}")
   "The `refresh-client -B' subscription that reports title changes.")
 
 ;;;; Quoting and sending

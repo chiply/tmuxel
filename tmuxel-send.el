@@ -122,6 +122,12 @@ STRING goes through a tmux paste buffer, so it arrives as typed
 input whatever it holds; see `tmuxel-send-press-enter' and
 `tmuxel-send-bracketed-paste'."
   (let ((text (string-trim-right string "[\n\r]+")))
+    ;; A pane in copy or view mode would take the Enter itself (copying
+    ;; the selection): leave the mode first.
+    (when (equal (string-trim (tmuxel--call "display-message" "-p" "-t" target
+                                             "#{pane_in_mode}"))
+                 "1")
+      (tmuxel--call "send-keys" "-X" "-t" target "cancel"))
     (unless (string-empty-p text)
       (tmuxel--call-input text "load-buffer" "-b" tmuxel--send-buffer-name "-")
       (apply #'tmuxel--call

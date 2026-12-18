@@ -516,6 +516,45 @@ zeta ($0) has window z1; alpha ($1) has windows a1 a2 a3."
       (delete-directory root t)
       (delete-directory wt t))))
 
+(ert-deftest tmuxel-test-modes-and-floating ()
+  "A pane says which mode it is in; a floating chooser is left out;
+sending leaves copy mode first, so Enter reaches the program."
+  (tmuxel-test--with-server
+    (let* ((z1 (tmuxel-test--target "zeta" 0))
+           (pane (lambda ()
+                   (seq-find (lambda (p) (equal (tmuxel-pane-session-name p) "zeta"))
+                             (tmuxel-snapshot-panes (tmuxel-snapshot))))))
+      (tmuxel--call "copy-mode" "-t" z1)
+      (should (equal (tmuxel-pane-mode (funcall pane)) "copy-mode"))
+      (should (equal (substring-no-properties (tmuxel--pane-state (funcall pane)))
+                     "copy mode"))
+      (tmuxel--call "kill-pane" "-t" z1 "-a")
+      ;; cat says a line again once Enter reaches it, whatever the shell.
+      (tmuxel--call "respawn-pane" "-k" "-t" z1 "exec cat")
+      (tmuxel--call "copy-mode" "-t" z1)
+      (tmuxel-send-string-to z1 "sent-line")
+      (should (tmuxel-test--wait
+               (lambda () (string-match-p "sent-line\nsent-line"
+                                          (tmuxel--call "capture-pane" "-p" "-t" z1)))))
+      (should-not (tmuxel-pane-in-mode (funcall pane)))
+      (when (version<= "3.8" (car (last (split-string (tmuxel--call "-V")))))
+        (tmuxel--call "new-pane" "-d" "-t" z1 "-x" "20" "-y" "5")
+        (let* ((ids (lambda () (mapcar #'tmuxel-pane-id
+                                       (seq-filter (lambda (p) (equal (tmuxel-pane-session-name p) "zeta"))
+                                                   (tmuxel-snapshot-panes (tmuxel-snapshot))))))
+               (floating (car (last (split-string
+                                     (tmuxel--call "list-panes" "-t" z1 "-F" "#{pane_id}"))))))
+          ;; A floating shell is shown, and says so ...
+          (should (member floating (funcall ids)))
+          (should (string-match-p "floating"
+                                  (substring-no-properties
+                                   (tmuxel--pane-state
+                                    (seq-find (lambda (p) (equal (tmuxel-pane-id p) floating))
+                                              (tmuxel-snapshot-panes (tmuxel-snapshot)))))))
+          ;; ... a floating tree chooser is not.
+          (tmuxel--call "choose-tree" "-t" floating)
+          (should-not (member floating (funcall ids))))))))
+
 (ert-deftest tmuxel-test-window-state ()
   (tmuxel-test--with-server
     (let ((a1 (tmuxel-test--target "alpha" 0))
